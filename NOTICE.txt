@@ -1,0 +1,20 @@
+Irodori-TTS v5 WebAssembly (WASM SIMD) Browser Demo — Third-Party Notices
+
+1. Runtime (Apache License 2.0)
+   Based on nyosegawa/irodori-cpu (https://github.com/nyosegawa/irodori-cpu),
+   licensed under the Apache License, Version 2.0 (see LICENSE file).
+   Modifications made for this WebAssembly / browser port:
+   - Added WebAssembly SIMD128 / Relaxed SIMD kernels (src/kernels/wasm.cpp).
+   - Added in-memory GGUF constructor (src/gguf.h, src/gguf.cpp) to avoid
+     MEMFS duplication under the 4 GiB wasm32 memory limit.
+   - Added latent export for Voice Design history reuse (src/synthesizer.*, src/voice-file.*).
+   - Added browser C API (wasm/web_api.cpp) and Web Worker / OPFS / UI front-end (web/).
+
+2. Models (MIT License)
+   - Aratako/Irodori-TTS-v5-Small / Aratako/Irodori-TTS-v5-Small-MF
+     (https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF)
+   - Aratako/Semantic-DACVAE-Japanese-32dim
+     (https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim)
+   - GGUF conversions by sakasegawa / nyosegawa:
+     https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF
+     https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF

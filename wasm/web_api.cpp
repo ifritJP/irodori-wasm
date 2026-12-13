@@ -1,0 +1,317 @@
+// ブラウザ用 WASM C API。
+// Worker 内で OPFS / fetch ストリームから直接 WASM ヒープへモデルを読み込み、
+// MEMFS への 1.65 GB 複製を回避しつつ音声合成を行う。
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <emscripten/emscripten.h>
+
+#include "gguf.h"
+#include "kernels.h"
+#include "options.h"
+#include "synthesizer.h"
+#include "voice-file.h"
+
+namespace {
+
+using namespace irodori;
+
+struct State {
+    Kernels kernels;
+    std::unique_ptr<Gguf> model;
+    std::unique_ptr<Synthesizer> synth;
+    std::unique_ptr<Options> options;
+    Voice voice;
+    std::vector<float> last_samples;
+    std::vector<float> last_latent;
+    int last_latent_dim = 0;
+    double last_audio_seconds = 0.0;
+    std::string last_stats_json;
+    std::string last_kernel_info;
+    std::string last_error;
+    double load_seconds = 0.0;
+};
+
+State g_state;
+
+void set_error(const std::string & msg) {
+    g_state.last_error = msg;
+    std::fprintf(stderr, "[irodori-web] error: %s\n", msg.c_str());
+}
+
+}  // namespace
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE
+void * irodori_alloc(size_t n) {
+    return std::malloc(n);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void irodori_free(void * p) {
+    std::free(p);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char * irodori_last_error() {
+    return g_state.last_error.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char * irodori_kernel_info() {
+    return g_state.last_kernel_info.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void irodori_destroy() {
+    g_state.options.reset();
+    g_state.synth.reset();
+    g_state.model.reset();
+    g_state.voice = Voice{};
+    g_state.last_samples.clear();
+    g_state.last_latent.clear();
+    g_state.last_latent_dim = 0;
+    g_state.last_audio_seconds = 0.0;
+    g_state.last_stats_json.clear();
+    g_state.last_kernel_info.clear();
+    g_state.last_error.clear();
+    g_state.load_seconds = 0.0;
+}
+
+// model_buf は irodori_alloc で確保されたバッファ。所有権は Gguf に移る（失敗時も解放される）。
+EMSCRIPTEN_KEEPALIVE
+int irodori_init(void * model_buf, size_t model_size, const char * precision_str, int n_threads) {
+    try {
+        irodori_destroy();
+        if (n_threads > 0) set_threads(n_threads);
+        std::string prec = precision_str ? precision_str : "int8";
+        if (prec == "int8-exact") {
+            setenv("IRODORI_WASM_EXACT", "1", 1);
+            prec = "int8";
+        } else {
+            unsetenv("IRODORI_WASM_EXACT");
+        }
+        const char * why = nullptr;
+        g_state.kernels = select_kernels(parse_precision(prec), &why);
+        char info_buf[256];
+        std::snprintf(info_buf, sizeof info_buf, "%s (%s), %s, %d threads",
+                      g_state.kernels.name, why ? why : "", precision_name(g_state.kernels.precision), threads());
+        g_state.last_kernel_info = info_buf;
+        std::fprintf(stderr, "[irodori-web] kernels: %s\n", info_buf);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        g_state.model = std::make_unique<Gguf>(model_buf, model_size, "model.gguf", /*owned=*/true);
+        g_state.synth = std::make_unique<Synthesizer>(*g_state.model, g_state.kernels);
+        g_state.options = std::make_unique<Options>(*g_state.model, *g_state.synth);
+        g_state.load_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "[irodori-web] model initialized in %.2f s\n", g_state.load_seconds);
+        return 0;
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return -1;
+    } catch (...) {
+        set_error("unknown C++ exception in irodori_init");
+        return -1;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+double irodori_load_seconds() {
+    return g_state.load_seconds;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_has_caption() {
+    return (g_state.synth && g_state.synth->has_caption()) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_is_meanflow() {
+    return (g_state.synth && g_state.synth->meanflow()) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_default_steps() {
+    return g_state.synth ? g_state.synth->default_steps() : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void irodori_set_threads(int n_threads) {
+    if (n_threads > 0) {
+        set_threads(n_threads);
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_load_voice_path(const char * voice_path) {
+    try {
+        if (!g_state.synth) {
+            set_error("model is not initialized");
+            return -1;
+        }
+        if (!voice_path || voice_path[0] == '\0') {
+            g_state.voice = Voice{};
+            return 0;
+        }
+        g_state.voice = g_state.synth->load_voice(voice_path);
+        std::fprintf(stderr, "[irodori-web] voice loaded: %s (tokens=%lld)\n",
+                     voice_path, (long long) g_state.voice.tokens);
+        return 0;
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return -1;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_synthesize(const char * text, const char * style, const char * voice_caption, uint32_t seed, int steps) {
+    try {
+        if (!g_state.synth || !g_state.options) {
+            set_error("model is not initialized");
+            return -1;
+        }
+        if (!text || text[0] == '\0') {
+            set_error("text is empty");
+            return -1;
+        }
+        Values vals;
+        if (style && style[0] != '\0') {
+            if (!g_state.synth->has_style()) {
+                set_error("このモデルはスタイル指定 (instructions) に対応していません");
+                return -1;
+            }
+            vals["instructions"] = std::string(style);
+        }
+        const bool use_voice_design = (voice_caption && voice_caption[0] != '\0');
+        if (use_voice_design) {
+            if (!g_state.synth->has_caption()) {
+                set_error("このモデルは Voice Design (voice_caption) に対応していません。v5-Small モデルを読み込んでください。");
+                return -1;
+            }
+            vals["voice_caption"] = std::string(voice_caption);
+        }
+        if (steps > 0) {
+            vals["steps"] = (double) steps;
+        }
+        Request req = g_state.options->request(text, vals, (uint64_t) seed);
+        req.seed = (uint64_t) seed;
+
+        // Voice Design 使用時は仕様上 reference なし (Voice{}) で呼ぶ必要がある
+        const Voice empty_voice{};
+        const Voice & active_voice = use_voice_design ? empty_voice : g_state.voice;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        Synthesizer::Result res = g_state.synth->synthesize(req, active_voice);
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const int sr = g_state.synth->sample_rate();
+        const double audio = (double) res.samples.size() / (double) sr;
+        const double rtfx = took > 0.0 ? (audio / took) : 0.0;
+
+        g_state.last_samples = std::move(res.samples);
+        g_state.last_latent = std::move(res.latent);
+        g_state.last_latent_dim = res.latent_dim;
+        g_state.last_audio_seconds = audio;
+        char json_buf[512];
+        std::snprintf(json_buf, sizeof json_buf,
+                      "{\"audio\":%.3f,\"took\":%.3f,\"rtfx\":%.3f,\"text\":%.3f,\"sampling\":%.3f,\"codec\":%.3f,\"sample_rate\":%d,\"samples\":%zu}",
+                      audio, took, rtfx, res.text_seconds, res.sampling_seconds, res.codec_seconds,
+                      sr, g_state.last_samples.size());
+        g_state.last_stats_json = json_buf;
+        std::fprintf(stderr, "[irodori-web] synth done: %s\n", json_buf);
+        return 0;
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return -1;
+    } catch (...) {
+        set_error("unknown C++ exception in irodori_synthesize");
+        return -1;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+const float * irodori_result_samples() {
+    return g_state.last_samples.empty() ? nullptr : g_state.last_samples.data();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_result_length() {
+    return (int) g_state.last_samples.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_sample_rate() {
+    return g_state.synth ? g_state.synth->sample_rate() : 48000;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char * irodori_result_stats_json() {
+    return g_state.last_stats_json.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_export_last_voice(const char * out_voice_path) {
+    try {
+        if (!g_state.model || !g_state.synth) {
+            set_error("model is not initialized");
+            return -1;
+        }
+        if (g_state.last_latent.empty() || g_state.last_latent_dim <= 0) {
+            set_error("no synthesized latent available");
+            return -1;
+        }
+        if (!out_voice_path || out_voice_path[0] == '\0') {
+            set_error("out_voice_path is empty");
+            return -1;
+        }
+        write_voice_from_latent(*g_state.model, g_state.last_latent, g_state.last_latent_dim,
+                                g_state.last_audio_seconds, g_state.synth->sample_rate(), out_voice_path);
+        return 0;
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return -1;
+    } catch (...) {
+        set_error("unknown C++ exception in irodori_export_last_voice");
+        return -1;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_make_voice_from_wav(const char * wav_path, const char * out_voice_path, int normalize_lufs) {
+    try {
+        if (!g_state.model || !g_state.synth) {
+            set_error("model is not initialized");
+            return -1;
+        }
+        if (!wav_path || wav_path[0] == '\0' || !out_voice_path || out_voice_path[0] == '\0') {
+            set_error("wav_path or out_voice_path is empty");
+            return -1;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        VoiceRecipe recipe;
+        recipe.references.push_back(wav_path);
+        if (normalize_lufs) {
+            recipe.lufs = model_lufs(*g_state.model);
+        }
+        make_voice_file(*g_state.model, g_state.kernels, recipe, out_voice_path);
+        g_state.voice = g_state.synth->load_voice(out_voice_path);
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "[irodori-web] voice created & loaded: %s (tokens=%lld, %.2f s)\n",
+                     out_voice_path, (long long) g_state.voice.tokens, took);
+        return 0;
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return -1;
+    } catch (...) {
+        set_error("unknown C++ exception in irodori_make_voice_from_wav");
+        return -1;
+    }
+}
+
+}  // extern "C"

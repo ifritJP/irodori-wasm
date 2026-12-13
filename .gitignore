@@ -1,0 +1,21 @@
+# Build directories
+build-*/
+dist/
+
+# Model & audio binaries
+*.gguf
+*.wav
+*.mp3
+*.flac
+
+# Local dev certificates & logs
+*.pem
+*.key
+*.log
+web/certs/
+
+# Python & OS
+__pycache__/
+*.pyc
+.ruff_cache/
+.DS_Store

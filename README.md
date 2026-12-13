@@ -1,0 +1,80 @@
+# irodori-wasm
+
+日本語音声合成モデル **Irodori-TTS v5** (`v5-Small-MF` / `v5-Small`) を、サーバー側推論なしで **Web ブラウザ単体（WebAssembly SIMD128 + Relaxed SIMD + pthreads + OPFS）** で高速動作させるランタイム＆デモページです。
+
+[nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu)（Apache License 2.0）をベースに、WASM SIMD カーネル・4 GiB メモリ上限対策・ブラウザ用フロントエンドを追加した派生版です。
+
+## 主な特徴
+
+- **100% ブラウザ内推論**: 入力テキストや生成音声は外部サーバーへ一切送信されません。
+- **高速な WASM SIMD128 / Relaxed SIMD カーネル**:
+  - `i32x4.relaxed_dot_i8x16_i7x16_add`、FMA (`relaxed_madd`)、SIMD 7-bit 量子化、Fused Snake+量子化、8ch×6行 2D レジスタブロッキングを実装。
+  - Ryzen 9 9900X（12 スレッド、MF Q8_0）で **RTFx 4.9x〜5.6x**（10 秒の音声を約 1.8〜2.0 秒で生成）。
+- **4 GiB メモリ上限への最適化**:
+  - MEMFS への 1.65 GB 二重保持を避け、OPFS / `fetch` / ローカルファイルから 16 MiB チャンクで直接 WASM リニアメモリ（固定 3600 MiB）へ読み込みます。
+- **2 通りの重み管理**:
+  - **ブラウザストレージ (OPFS)**: 初回ダウンロード後にキャッシュし、2 回目以降は通信なし・1 秒未満でロード。途中中断（`AbortController`）対応。
+  - **ローカルファイルシステム**: `.gguf` をダウンロード保存し、OPFS を経由せず直接ファイルからロード。
+- **Voice Design ＆ 特徴量履歴**:
+  - `v5-Small` によるテキストからの声質デザイン（`voice_caption`）に対応。
+  - 生成時の潜在特徴量（`latent`）を自動で OPFS 履歴に保存し、`v5-Small-MF`（5 倍速モデル）へ切り替えた後も同じ声で高速生成できます。
+
+## 推奨動作環境
+
+- **PC 版 Chrome / Edge / Firefox（最新版）**
+- **空き RAM 16 GB 以上推奨**（WASM 固定リニアメモリ 3600 MiB を使用）
+- **非対応**: Safari（WebAssembly Relaxed SIMD 非対応）、スマートフォン（メモリ上限のため）
+- 配信サーバーには `Cross-Origin-Opener-Policy: same-origin` および `Cross-Origin-Embedder-Policy: require-corp` ヘッダが必要です（`dist/_headers` に同梱）。
+
+## ビルド手順
+
+[Emscripten SDK (emsdk)](https://emscripten.org/) が必要です（Emscripten 7.0.5 で動作確認済み）。
+
+```bash
+# emsdk の環境を有効化
+source /path/to/emsdk/emsdk_env.sh
+
+# ブラウザ用 WASM ビルド & Cloudflare Pages 用 dist/ 生成
+make dist
+
+# ローカルプレビュー (http://127.0.0.1:8765/)
+make serve
+```
+
+Node.js でのベンチマーク用バイナリ（`build-simd/bench.js`）をビルドする場合：
+
+```bash
+make build-node
+```
+
+## Cloudflare Pages へのデプロイ
+
+`make dist` で生成される `dist/` ディレクトリ（計 9 ファイル、約 773 KiB）をそのままデプロイできます。モデルの重み（約 1.65 GB）はブラウザから Hugging Face へ直接ダウンロードされます。
+
+```bash
+npx wrangler pages deploy dist
+```
+
+## ベンチマーク（参考実測）
+
+環境: AMD Ryzen 9 9900X（12 スレッド）、モデル: `Irodori-TTS-1.3B-MF-v5-Q8_0.gguf`（int8 高速版）
+
+| 実行環境 | RTFx ↑ | CER ↓ (20 文) | 話者類似度 ↑ |
+|:--|--:|--:|--:|
+| WASM SIMD（Node, 20 文計 169.2 秒） | **5.58x** | 0.0491 | 0.9181 |
+| WASM SIMD（Chromium ブラウザ, 長文 12.76 秒） | **5.22x** | - | - |
+| 参考: ネイティブ AVX-512 int8 (`irodori-cpu`) | 9.68x | 0.0577 | 0.9167 |
+
+## 免責・利用上の注意
+
+- 本ツールで生成される音声には、本家 PyTorch 版の電子透かし（SilentCipher）は付与されません。
+- 生成音声のなりすまし・権利侵害・悪用は禁止されています。
+
+## ライセンス・クレジット
+
+- **ランタイム**: Apache License 2.0（[LICENSE](LICENSE) / [NOTICE.txt](NOTICE.txt)）
+  - ベース: [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu)
+- **モデル重み**: MIT License
+  - [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) / [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF)
+  - [Aratako/Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim)
+  - GGUF 変換: [sakasegawa/Irodori-TTS-v5-Small-MF-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) / [sakasegawa/Irodori-TTS-v5-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF)
