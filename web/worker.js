@@ -6,12 +6,12 @@
 
 if (self.name === "em-pthread") {
   if (typeof createIrodoriModule === "undefined") {
-    const base = typeof BASE_ORIGIN !== "undefined" ? BASE_ORIGIN : self.location.origin;
-    importScripts(base + "/wasm/irodori_web.js");
+    const base = typeof BASE_URL !== "undefined" ? BASE_URL : new URL(".", self.location.href).href;
+    importScripts(base + "wasm/irodori_web.js");
   }
 } else {
 
-const BASE = typeof BASE_ORIGIN !== "undefined" ? BASE_ORIGIN : self.location.origin;
+const BASE = typeof BASE_URL !== "undefined" ? BASE_URL : new URL(".", self.location.href).href;
 const CHUNK_BYTES = 16 * 1024 * 1024; // 16 MiB
 
 let Module = null;
@@ -30,11 +30,11 @@ async function ensureModule() {
   if (Module) return Module;
   log("WASM モジュールを読み込み中...");
   if (typeof createIrodoriModule === "undefined") {
-    importScripts(BASE + "/wasm/irodori_web.js");
+    importScripts(BASE + "wasm/irodori_web.js");
   }
   try {
     Module = await createIrodoriModule({
-      locateFile: (path) => BASE + "/wasm/" + path,
+      locateFile: (path) => BASE + "wasm/" + path,
       print: (text) => log("[stdout] " + text),
       printErr: (text) => log("[stderr] " + text),
     });

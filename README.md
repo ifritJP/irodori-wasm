@@ -47,13 +47,22 @@ Node.js でのベンチマーク用バイナリ（`build-simd/bench.js`）をビ
 make build-node
 ```
 
-## Cloudflare Pages へのデプロイ
+## Cloudflare Pages / GitHub Pages へのデプロイ
 
-`make dist` で生成される `dist/` ディレクトリ（計 9 ファイル、約 773 KiB）をそのままデプロイできます。モデルの重み（約 1.65 GB）はブラウザから Hugging Face へ直接ダウンロードされます。
+`make dist` で生成される `dist/` ディレクトリ（計 11 ファイル、約 775 KiB）をそのままデプロイできます。モデルの重み（約 1.65 GB）はブラウザから Hugging Face へ直接ダウンロードされます。
+
+### Cloudflare Pages（推奨）
+`_headers` によりサーバー側で `COOP` / `COEP` ヘッダが付与されるため、リロードなしで即座に動作します。
 
 ```bash
 npx wrangler pages deploy dist
 ```
+
+### GitHub Pages
+GitHub Pages はカスタム HTTP ヘッダを設定できませんが、`dist/coi-sw.js`（同一オリジン専用の軽量 COOP/COEP 付与 Service Worker）と相対パス構成・`.nojekyll` を同梱しているため、プロジェクトページ（`https://<user>.github.io/<repo>/`）でもそのまま動作します。
+
+- 初回アクセス時のみ Service Worker 登録後に自動で 1 回リロードされ、`crossOriginIsolated` が有効になります（Hugging Face への 1.65 GB ダウンロードは Service Worker を素通りします）。
+- `dist/` の内容を `gh-pages` ブランチ等へ公開してください。
 
 ## ベンチマーク（参考実測）
 

@@ -4,11 +4,12 @@ const $ = (id) => document.getElementById(id);
 
 const CFG = window.IRODORI_CONFIG || { source: "local" };
 const IS_HF_MODE = CFG.source === "huggingface";
+const BASE_URL = new URL(".", window.location.href).href;
 
 const MODELS = {
   mf: {
     opfsKey: "irodori-v5-mf-q8.gguf",
-    localPath: "/models/irodori-v5-mf-q8.gguf",
+    localPath: "models/irodori-v5-mf-q8.gguf",
     hfUrl: "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF/resolve/main/Irodori-TTS-1.3B-MF-v5-Q8_0.gguf",
     label: "v5-Small-MF (4 step)",
     sizeGb: "1.65",
@@ -16,7 +17,7 @@ const MODELS = {
   },
   small: {
     opfsKey: "irodori-v5-small-q8.gguf",
-    localPath: "/models/irodori-v5-small-q8.gguf",
+    localPath: "models/irodori-v5-small-q8.gguf",
     hfUrl: "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/main/Irodori-TTS-1.3B-v5-Q8_0.gguf",
     label: "v5-Small (40 step・Voice Design 対応)",
     sizeGb: "1.66",
@@ -25,11 +26,11 @@ const MODELS = {
 };
 
 function getModelFetchUrl(spec) {
-  return IS_HF_MODE ? spec.hfUrl : (window.location.origin + spec.localPath);
+  return IS_HF_MODE ? spec.hfUrl : (BASE_URL + spec.localPath);
 }
 
 function getModelDownloadUrl(spec) {
-  return IS_HF_MODE ? (spec.hfUrl + "?download=true") : (spec.localPath + "?download=1");
+  return IS_HF_MODE ? (spec.hfUrl + "?download=true") : (BASE_URL + spec.localPath + "?download=1");
 }
 
 const envBadges = $("env-badges");
@@ -247,11 +248,44 @@ function renderVdHistory() {
   }
 }
 
+async function ensureCrossOriginIsolation() {
+  if (window.crossOriginIsolated === true) {
+    try {
+      sessionStorage.removeItem("coi_sw_reloaded");
+    } catch {}
+    return true;
+  }
+  if (!window.isSecureContext || !("serviceWorker" in navigator)) {
+    return false;
+  }
+  try {
+    const reg = await navigator.serviceWorker.register("./coi-sw.js");
+    const sw = reg.installing || reg.waiting || reg.active;
+    if (sw && sw.state !== "activated") {
+      await new Promise((resolve) => {
+        sw.addEventListener("statechange", () => {
+          if (sw.state === "activated" || sw.state === "redundant") resolve();
+        });
+      });
+    }
+    const alreadyReloaded = sessionStorage.getItem("coi_sw_reloaded") === "1";
+    if (!alreadyReloaded) {
+      sessionStorage.setItem("coi_sw_reloaded", "1");
+      appendLog("COOP/COEP 有効化のため Service Worker を登録しました。ページを自動リロードします...");
+      window.location.reload();
+      return false;
+    }
+  } catch (e) {
+    appendLog("[WARN] Service Worker 登録失敗: " + (e && e.message ? e.message : String(e)));
+  }
+  return false;
+}
+
 async function initWorker() {
   try {
     const [wasmJsRes, workerJsRes] = await Promise.all([
-      fetch("/wasm/irodori_web.js"),
-      fetch("/worker.js"),
+      fetch(BASE_URL + "wasm/irodori_web.js"),
+      fetch(BASE_URL + "worker.js"),
     ]);
     if (!wasmJsRes.ok) throw new Error(`irodori_web.js 取得失敗: ${wasmJsRes.status}`);
     if (!workerJsRes.ok) throw new Error(`worker.js 取得失敗: ${workerJsRes.status}`);
@@ -260,7 +294,7 @@ async function initWorker() {
       workerJsRes.text(),
     ]);
     const combined =
-      `const BASE_ORIGIN = ${JSON.stringify(window.location.origin)};\n` +
+      `const BASE_URL = ${JSON.stringify(BASE_URL)};\n` +
       wasmJsText +
       "\n;\n" +
       workerJsText;
@@ -594,6 +628,15 @@ document.querySelectorAll(".preset-btn").forEach((btn) => {
   });
 });
 
-checkEnvironment();
-updateNormalDownloadLink();
-initWorker();
+async function boot() {
+  updateNormalDownloadLink();
+  const isolated = await ensureCrossOriginIsolation();
+  if (!isolated && window.crossOriginIsolated !== true) {
+    checkEnvironment();
+    return;
+  }
+  checkEnvironment();
+  initWorker();
+}
+
+boot();

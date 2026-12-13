@@ -54,6 +54,7 @@ def main() -> int:
         WEB_DIR / "index.html",
         WEB_DIR / "app.js",
         WEB_DIR / "worker.js",
+        WEB_DIR / "coi-sw.js",
         WASM_DIR / "irodori_web.js",
         WASM_DIR / "irodori_web.wasm",
         BASE_DIR / "LICENSE",
@@ -71,6 +72,7 @@ def main() -> int:
     shutil.copy2(WEB_DIR / "index.html", DIST_DIR / "index.html")
     shutil.copy2(WEB_DIR / "app.js", DIST_DIR / "app.js")
     shutil.copy2(WEB_DIR / "worker.js", DIST_DIR / "worker.js")
+    shutil.copy2(WEB_DIR / "coi-sw.js", DIST_DIR / "coi-sw.js")
     shutil.copy2(WASM_DIR / "irodori_web.js", DIST_DIR / "wasm" / "irodori_web.js")
     shutil.copy2(WASM_DIR / "irodori_web.wasm", DIST_DIR / "wasm" / "irodori_web.wasm")
     shutil.copy2(BASE_DIR / "LICENSE", DIST_DIR / "LICENSE")
@@ -78,6 +80,7 @@ def main() -> int:
 
     (DIST_DIR / "config.js").write_text(DIST_CONFIG_JS, encoding="utf-8")
     (DIST_DIR / "_headers").write_text(HEADERS_CONTENT, encoding="utf-8")
+    (DIST_DIR / ".nojekyll").write_text("", encoding="utf-8")
 
     issues = audit_dist(DIST_DIR)
     if issues:
