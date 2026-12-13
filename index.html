@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Irodori-TTS v5 ブラウザ単体デモ (WASM SIMD)</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --subpanel: #0f172a;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-bottom: 16px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      font-size: 1.05rem;
+      margin: 0 0 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+    details.card-details > summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 1.05rem;
+      font-weight: 700;
+      user-select: none;
+    }
+    details.card-details > summary::-webkit-details-marker { display: none; }
+    details.card-details > summary .summary-left::before {
+      content: "▶ ";
+      display: inline-block;
+      font-size: 0.85em;
+      color: var(--accent);
+      margin-right: 4px;
+    }
+    details.card-details[open] > summary .summary-left::before {
+      content: "▼ ";
+    }
+    details.card-details[open] > summary {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+      margin-bottom: 12px;
+    }
+    .summary-badge {
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--muted);
+    }
+    .summary-badge.ok { border-color: var(--ok); color: #86efac; }
+    details.opt-details {
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #0b1220;
+    }
+    details.opt-details > summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      color: var(--muted);
+      user-select: none;
+    }
+    details.opt-details[open] > summary { margin-bottom: 10px; }
+    .subbox {
+      background: var(--subpanel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .subbox h3 {
+      font-size: 0.92rem;
+      margin: 0 0 8px;
+      color: var(--accent);
+    }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+    .badge {
+      font-size: 0.82rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+    }
+    .badge.ok { border-color: var(--ok); color: #86efac; }
+    .badge.err { border-color: var(--err); color: #fca5a5; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"], input[type="number"], select, textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+    textarea { resize: vertical; min-height: 76px; font-family: inherit; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button, a.btn {
+      display: inline-block;
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0284c7;
+      color: #fff;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    button:hover:not(:disabled), a.btn:hover { background: #0369a1; }
+    button.secondary, a.btn.secondary { background: #334155; }
+    button.secondary:hover:not(:disabled), a.btn.secondary:hover { background: #475569; }
+    button.danger { background: #991b1b; }
+    button.danger:hover:not(:disabled) { background: #b91c1c; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .progress-wrap { margin-top: 12px; display: none; }
+    .progress-bar-bg {
+      width: 100%;
+      height: 12px;
+      background: #0b1220;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.12s linear;
+    }
+    .progress-text { font-size: 0.85rem; color: var(--muted); margin-top: 4px; }
+    .status-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+      white-space: pre-wrap;
+    }
+    .status-box.ok { border-color: var(--ok); }
+    .status-box.err { border-color: var(--err); color: #fca5a5; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 10px;
+      margin: 12px 0;
+    }
+    .metric {
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .metric .k { font-size: 0.78rem; color: var(--muted); }
+    .metric .v { font-size: 1.15rem; font-weight: 700; color: var(--accent); }
+    audio { width: 100%; margin-top: 8px; }
+    .log-box {
+      background: #050a14;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      height: 180px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+    .check-inline { display: flex; align-items: center; gap: 6px; font-size: 0.88rem; color: var(--text); }
+    .check-inline input { width: auto; }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .presets button { padding: 4px 10px; font-size: 0.8rem; font-weight: 500; }
+    .hint { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+    .vd-list { display: flex; flex-direction: column; gap: 8px; }
+    .vd-item {
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .vd-item.active { border-color: var(--ok); }
+    .vd-meta { font-size: 0.86rem; }
+    .vd-meta .vd-title { font-weight: 600; color: var(--text); }
+    .vd-meta .vd-sub { font-size: 0.78rem; color: var(--muted); }
+    .vd-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .vd-actions button { padding: 5px 10px; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Irodori-TTS v5 ブラウザ単体デモ (WASM SIMD)</h1>
+    <div class="subtitle">サーバー側推論なし・ブラウザ内の WebAssembly + SIMD128 + pthreads で日本語音声を合成します</div>
+
+    <div class="card">
+      <h2>1. ブラウザ環境チェック</h2>
+      <div class="badges" id="env-badges"></div>
+      <div class="hint" style="margin-top: 8px;">
+        推奨環境: PC 版 Chrome / Edge / Firefox（空き RAM 16 GB 以上推奨・WASM 固定メモリ 3.5 GiB 使用）。Safari およびスマートフォンは非対応です。
+      </div>
+    </div>
+
+    <div class="card">
+      <details id="model-card-details" class="card-details">
+        <summary>
+          <span class="summary-left">2. モデル選択・重み保存/ロード設定</span>
+          <span id="model-summary-badge" class="summary-badge">未読込</span>
+        </summary>
+        <div style="margin-bottom: 12px;">
+          <label for="model-select">モデル種別</label>
+          <select id="model-select">
+            <option value="mf" selected>v5-Small-MF (4 step・高速・約5倍速)</option>
+            <option value="small">v5-Small (40 step・Voice Design 対応)</option>
+          </select>
+        </div>
+
+        <details class="opt-details">
+          <summary>詳細オプション (計算精度・スレッド数)</summary>
+          <div class="grid" style="margin-bottom: 0;">
+            <div>
+              <label for="precision">計算精度</label>
+              <select id="precision">
+                <option value="int8" selected>int8 高速版 (relaxed SIMD・推奨)</option>
+                <option value="int8-exact">int8 厳密版 (i16 dot)</option>
+                <option value="f32">f32 (標準)</option>
+              </select>
+            </div>
+            <div>
+              <label for="threads">スレッド数 (最大 12)</label>
+              <input type="number" id="threads" min="1" max="12" value="12" />
+            </div>
+          </div>
+        </details>
+
+      <div class="subbox">
+        <h3>A. ブラウザストレージ (OPFS) へのダウンロード＆ロード</h3>
+        <div class="row" style="margin-bottom: 8px;">
+          <span id="opfs-status-text" style="font-size:0.88rem; color: var(--muted);">OPFS 確認中...</span>
+        </div>
+        <div class="row">
+          <button id="btn-download-opfs" class="secondary">ブラウザストレージへダウンロード保存</button>
+          <button id="btn-load-opfs">ブラウザストレージからロード</button>
+          <button id="btn-clear-opfs" class="danger">ブラウザストレージから削除</button>
+        </div>
+        <div class="hint">※「ブラウザストレージからロード」は、未保存の場合は確認のうえ自動でダウンロード保存してからロードします。保存済みなら通信なしで 1 秒未満でロードされます。</div>
+      </div>
+
+      <div class="subbox">
+        <h3>B. ローカルファイルシステムへのダウンロード＆ロード (OPFS 不使用)</h3>
+        <div class="row" style="margin-bottom: 10px;">
+          <a id="btn-normal-download" class="btn secondary" href="/models/irodori-v5-mf-q8.gguf?download=1" download="irodori-v5-mf-q8.gguf">選択中の重み (.gguf) をローカルファイルシステムへダウンロード</a>
+        </div>
+        <div class="row">
+          <input type="file" id="local-model" accept=".gguf" style="max-width: 380px;" />
+          <button id="btn-load-local">ローカルファイルシステムからロード</button>
+        </div>
+        <div class="hint">※ローカルファイルシステムへのダウンロード中はブラウザのダウンロード欄から中断できます。保存した `.gguf` は OPFS を経由せず直接 WASM メモリへ読み込みます。</div>
+      </div>
+
+      <div class="progress-wrap" id="progress-wrap">
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="progress-fill"></div></div>
+        <div class="row" style="justify-content: space-between; margin-top: 6px;">
+          <div class="progress-text" id="progress-text" style="margin-top: 0;">準備中...</div>
+          <button id="btn-abort-download" class="danger" style="padding: 4px 10px; font-size: 0.8rem; display: none;">ダウンロードを中断</button>
+        </div>
+      </div>
+
+        <div class="status-box" id="model-status">未読込です。A（ブラウザストレージ）または B（ローカルファイル）からモデルをロードしてください。</div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2>3. 音声合成</h2>
+      <div class="presets">
+        <button class="secondary preset-btn" data-text="こんにちは！ブラウザの中だけで、こんなに感情豊かな日本語の音声が作れるんですよ！すごいと思いませんか？">明るい挨拶</button>
+        <button class="secondary preset-btn" data-text="えっ、本当にそれで行くの！？……うーん、ちょっと心配だけど、あなたがそう言うなら信じてみるね！">会話・感情の起伏</button>
+        <button class="secondary preset-btn" data-text="夕暮れの風が頬をなでて、遠くから電車の音が聞こえてくる。ああ、なんだか今日は、ちょっといいことがありそうな気がするな。">しっとり朗読</button>
+      </div>
+      <label for="text-input">読み上げテキスト</label>
+      <textarea id="text-input">こんにちは！ブラウザの中だけで、こんなに感情豊かな日本語の音声が作れるんですよ！すごいと思いませんか？</textarea>
+
+      <div style="margin-top: 12px;">
+        <label for="voice-caption-input" id="voice-caption-label">Voice Design (声質指定・v5-Small 専用)</label>
+        <textarea id="voice-caption-input" rows="3" style="min-height: 88px;" placeholder="v5-Small ロード時に利用可能 (例: 明るく元気な若い女性の声、少し高めのトーンでハキハキと話す)" disabled></textarea>
+      </div>
+
+      <div class="grid" style="margin-top: 10px;">
+        <div>
+          <label for="style-input">スタイル指定 (任意・話し方)</label>
+          <input type="text" id="style-input" placeholder="例: cheerful, calm, whisper" />
+        </div>
+        <div>
+          <label for="seed-input">シード値</label>
+          <input type="number" id="seed-input" min="0" value="0" />
+        </div>
+        <div>
+          <label for="steps-input">ステップ数 (0 でモデル既定値)</label>
+          <input type="number" id="steps-input" min="0" max="100" value="0" />
+        </div>
+      </div>
+
+      <div class="row">
+        <button id="btn-synth">音声を生成</button>
+        <button id="btn-download" class="secondary" disabled>WAV をダウンロード</button>
+      </div>
+
+      <div class="metrics" id="metrics-wrap" style="display:none;">
+        <div class="metric"><div class="k">RTFx (倍速)</div><div class="v" id="m-rtfx">-</div></div>
+        <div class="metric"><div class="k">音声長</div><div class="v" id="m-audio">-</div></div>
+        <div class="metric"><div class="k">生成時間</div><div class="v" id="m-took">-</div></div>
+        <div class="metric"><div class="k">Text</div><div class="v" id="m-text">-</div></div>
+        <div class="metric"><div class="k">DiT Sampling</div><div class="v" id="m-sampling">-</div></div>
+        <div class="metric"><div class="k">Codec</div><div class="v" id="m-codec">-</div></div>
+      </div>
+
+      <audio id="audio-player" controls style="display:none;"></audio>
+      <div class="status-box" id="synth-status" style="display:none;"></div>
+    </div>
+
+    <div class="card">
+      <h2>3.5 Voice Design 特徴量履歴 (OPFS 永続保存・MF モデルでも再利用可)</h2>
+      <div class="hint" style="margin-bottom: 10px;">
+        Voice Design で音声を生成すると、その声の特徴量（`.voice.gguf` 互換）が自動でここに保存されます。「この声を使う」を押すと現在の話者に適用され（Voice Design 欄は自動クリア）、同じ声で別テキストを生成できます。<strong>v5-Small-MF（5 倍速モデル）に切り替えた後もそのまま使えます。</strong>
+      </div>
+      <div id="vd-active-wrap" style="display:none; margin-bottom: 10px;">
+        <div id="vd-active-banner" class="status-box ok" style="margin-top: 0;"></div>
+        <div class="row" style="margin-top: 6px;">
+          <button id="btn-clear-voice" class="secondary" style="padding: 5px 12px; font-size: 0.82rem;">適用を解除（話者なしに戻す）</button>
+        </div>
+      </div>
+      <div id="vd-history-list" class="vd-list">
+        <div class="hint">まだ履歴はありません。v5-Small をロードして Voice Design を入力して生成すると自動で追加されます。</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>4. 実行ログ</h2>
+      <div class="log-box" id="log-box"></div>
+    </div>
+
+    <div class="card" style="font-size: 0.82rem; color: var(--muted);">
+      <h2 style="font-size: 0.92rem;">ライセンス・利用上の注意</h2>
+      <p style="margin: 0 0 8px;">
+        <strong>免責・利用上の注意:</strong> 本デモで生成される音声は AI 合成音声であり、電子透かし（SilentCipher 等）は付与されません。生成音声のなりすまし・権利侵害・悪用は禁止されています。推論はすべてブラウザ内で完結し、入力テキストや生成音声は外部サーバーへ送信されません。
+      </p>
+      <p style="margin: 0;">
+        <strong>ライセンス・クレジット:</strong>
+        ランタイムは <a href="https://github.com/nyosegawa/irodori-cpu" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">nyosegawa/irodori-cpu</a>（Apache License 2.0）をベースに WASM SIMD・ブラウザ実行向けに改変した派生版です（<a href="./LICENSE" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">LICENSE</a> / <a href="./NOTICE.txt" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">NOTICE</a>）。
+        モデル重みは <a href="https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">Aratako/Irodori-TTS v5</a>・<a href="https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">Semantic-DACVAE-Japanese-32dim</a> および <a href="https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">sakasegawa/*-GGUF</a>（いずれも MIT License）を使用しています。
+      </p>
+    </div>
+  </div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
