@@ -4,6 +4,11 @@
 
 [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu)（Apache License 2.0）をベースに、WASM SIMD カーネル・4 GiB メモリ上限対策・ブラウザ用フロントエンドを追加した派生版です。
 
+## オンラインデモ
+
+- **GitHub Pages デモ**: https://ifritjp.github.io/ai/irodori-wasm/
+  - PC 版 Chrome / Edge / Firefox（空き RAM 16 GB 以上推奨）でそのまま試せます（初回のみモデル重み約 1.65 GB をブラウザへダウンロード）。
+
 ## 主な特徴
 
 - **100% ブラウザ内推論**: 入力テキストや生成音声は外部サーバーへ一切送信されません。
