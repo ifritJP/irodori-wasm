@@ -1,6 +1,8 @@
 # Build directories
 build-*/
 dist/
+out/
+out-verify/
 
 # Model & audio binaries
 *.gguf

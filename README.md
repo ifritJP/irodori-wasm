@@ -46,6 +46,15 @@ make dist
 make serve
 ```
 
+### Docker で再現ビルド（emsdk 不要・Firefox 拡張向け）
+
+```bash
+make docker-build    # out/wasm/irodori_web.{js,wasm} と SHA256SUMS を出力
+make docker-verify   # キャッシュなし再ビルドでバイト一致を検証
+```
+
+Emscripten 7.0.5 のイメージを digest 固定で使用し、誰がビルドしても同一バイナリになります。詳細は [docs/docker-build.md](docs/docker-build.md)。
+
 Node.js でのベンチマーク用バイナリ（`build-simd/bench.js`）をビルドする場合：
 
 ```bash

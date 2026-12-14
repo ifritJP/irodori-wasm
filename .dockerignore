@@ -1,0 +1,19 @@
+# Docker ビルドコンテキストから除外（ホスト側の生成物・秘密情報を混入させない）
+.git
+.claude
+build-*/
+dist/
+out*/
+docker/
+*.gguf
+*.wav
+*.mp3
+*.flac
+*.pem
+*.key
+*.log
+web/certs/
+**/__pycache__/
+*.pyc
+.ruff_cache/
+.DS_Store
