@@ -29,36 +29,26 @@
 - **PC 版 Chrome / Edge / Firefox（最新版）**
 - **空き RAM 16 GB 以上推奨**（WASM 固定リニアメモリ 3600 MiB を使用）
 - **非対応**: Safari（WebAssembly Relaxed SIMD 非対応）、スマートフォン（メモリ上限のため）
-- 配信サーバーには `Cross-Origin-Opener-Policy: same-origin` および `Cross-Origin-Embedder-Policy: require-corp` ヘッダが必要です（`dist/_headers` に同梱）。
+- 配信サーバーには `Cross-Origin-Opener-Policy: same-origin` および `Cross-Origin-Embedder-Policy: require-corp` ヘッダが必要です（`out/dist/_headers` に同梱）。
 
 ## ビルド手順
 
-[Emscripten SDK (emsdk)](https://emscripten.org/) が必要です（Emscripten 7.0.5 で動作確認済み）。
+Docker で、Emscripten 7.0.5 をイメージの digest で固定してビルドします（ホストに emsdk は不要です）。誰がビルドしても同一のバイナリになります。
 
 ```bash
-# emsdk の環境を有効化
-source /path/to/emsdk/emsdk_env.sh
-
-# ブラウザ用 WASM ビルド & Cloudflare Pages 用 dist/ 生成
-make dist
-
-# ローカルプレビュー (http://127.0.0.1:8765/)
-make serve
+make docker-build    # out/ に wasm（TTS・要約用 LLM）・Web 一式 (out/dist)・Firefox 拡張 zip・SHA256SUMS を出力
+make docker-verify   # 任意: キャッシュなしで再ビルドし、バイト一致するか検証
+make serve           # out/dist を http://127.0.0.1:8765/ で配信（ローカルプレビュー）
 ```
 
-### Docker で再現ビルド（emsdk 不要・Firefox 拡張向け）
-
-```bash
-make docker-build    # out/wasm/irodori_web.{js,wasm} と SHA256SUMS を出力
-make docker-verify   # キャッシュなし再ビルドでバイト一致を検証
-```
-
-Emscripten 7.0.5 のイメージを digest 固定で使用し、誰がビルドしても同一バイナリになります。詳細は [docs/docker-build.md](docs/docker-build.md)。
+詳細は [docs/docker-build.md](docs/docker-build.md) を参照してください。
+（`make dist` は Docker の中で使う内部ターゲットです。emsdk を有効にしたホストで直接実行することもできます。）
 
 ### Firefox 拡張サンプル（Web ページの読み上げ）
 
-[firefox-ext/](firefox-ext/README.md) に、閲覧中のページの選択範囲や本文を読み上げる Firefox 拡張のサンプルがあります。
+[firefox-ext/](firefox-ext/src/README.md) に、閲覧中のページの選択範囲や本文を読み上げる Firefox 拡張のサンプルがあります。
 Firefox の拡張内部では SharedArrayBuffer が使えないため、COOP/COEP 付きの「エンジンページ」（`engine.html`）をタブで開いて合成させます。
+ページを要約し、ポッドキャスト風の原稿にしてから読み上げるモードもあります。要約にはブラウザ内の LLM（LFM3-1.7B、llama.cpp の WASM 版。ソースは [llm/](llm/README.md)）を使います。
 外部連携 API は [docs/engine-api.md](docs/engine-api.md) を参照してください。
 
 Node.js でのベンチマーク用バイナリ（`build-simd/bench.js`）をビルドする場合：
@@ -69,20 +59,20 @@ make build-node
 
 ## Cloudflare Pages / GitHub Pages へのデプロイ
 
-`make dist` で生成される `dist/` ディレクトリ（計 14 ファイル）をそのままデプロイできます。モデルの重み（約 1.65 GB）はブラウザから Hugging Face へ直接ダウンロードされます。
+`make docker-build` で生成される `out/dist/` ディレクトリ（計 14 ファイル）をそのままデプロイできます。モデルの重み（約 1.65 GB）はブラウザから Hugging Face へ直接ダウンロードされます。
 
 ### Cloudflare Pages（推奨）
 `_headers` によりサーバー側で `COOP` / `COEP` ヘッダが付与されるため、リロードなしで即座に動作します。
 
 ```bash
-npx wrangler pages deploy dist
+npx wrangler pages deploy out/dist
 ```
 
 ### GitHub Pages
-GitHub Pages はカスタム HTTP ヘッダを設定できませんが、`dist/coi-sw.js`（同一オリジン専用の軽量 COOP/COEP 付与 Service Worker）と相対パス構成・`.nojekyll` を同梱しているため、プロジェクトページ（`https://<user>.github.io/<repo>/`）でもそのまま動作します。
+GitHub Pages はカスタム HTTP ヘッダを設定できませんが、`out/dist/coi-sw.js`（同一オリジン専用の軽量 COOP/COEP 付与 Service Worker）と相対パス構成・`.nojekyll` を同梱しているため、プロジェクトページ（`https://<user>.github.io/<repo>/`）でもそのまま動作します。
 
 - 初回アクセス時のみ Service Worker 登録後に自動で 1 回リロードされ、`crossOriginIsolated` が有効になります（Hugging Face への 1.65 GB ダウンロードは Service Worker を素通りします）。
-- `dist/` の内容を `gh-pages` ブランチ等へ公開してください。
+- `out/dist/` の内容を `gh-pages` ブランチ等へ公開してください。
 
 ## ベンチマーク（参考実測）
 

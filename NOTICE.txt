@@ -10,7 +10,16 @@ Irodori-TTS v5 WebAssembly (WASM SIMD) Browser Demo — Third-Party Notices
    - Added latent export for Voice Design history reuse (src/synthesizer.*, src/voice-file.*).
    - Added browser C API (wasm/web_api.cpp) and Web Worker / OPFS / UI front-end (web/).
 
-2. Models (MIT License)
+2. llama.cpp (MIT License) — summary / podcast LLM runtime (wasm/lfm_web.*)
+   https://github.com/ggml-org/llama.cpp, commit a10292098171621ff1daae85e880f6db0c0aeea4,
+   built with llm/patches/llama.cpp-wasm.patch (Relaxed SIMD Q4_0 x Q8_0 kernel, op timing).
+   Copyright (c) 2023-2026 The ggml authors.
+
+3. Summary LLM model (not redistributed; downloaded by the user's browser)
+   - LiquidAI/LFM3-1.7B-GGUF, LFM3-1.7B-QAD-Q4_0.gguf
+     (https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) — see the model card for its license.
+
+4. Models (MIT License)
    - Aratako/Irodori-TTS-v5-Small / Aratako/Irodori-TTS-v5-Small-MF
      (https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF)
    - Aratako/Semantic-DACVAE-Japanese-32dim
@@ -18,3 +27,28 @@ Irodori-TTS v5 WebAssembly (WASM SIMD) Browser Demo — Third-Party Notices
    - GGUF conversions by sakasegawa / nyosegawa:
      https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF
      https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF
+
+----------------------------------------------------------------------
+llama.cpp license text (applies to wasm/lfm_web.*):
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

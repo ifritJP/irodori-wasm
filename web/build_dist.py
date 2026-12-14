@@ -8,6 +8,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = BASE_DIR / "web"
 WASM_DIR = BASE_DIR / "build-web"
+LLM_DIR = BASE_DIR / "build-llm"  # Docker の llm ステージの出力 (lfm_web.{js,wasm})
 DIST_DIR = BASE_DIR / "dist"
 
 HEADERS_CONTENT = """/*
@@ -62,6 +63,8 @@ def main() -> int:
         WEB_DIR / "irodori-common.js",
         WEB_DIR / "engine.html",
         WEB_DIR / "engine.js",
+        WEB_DIR / "llm-worker.js",
+        WEB_DIR / "engine-llm.js",
         WASM_DIR / "irodori_web.js",
         WASM_DIR / "irodori_web.wasm",
         BASE_DIR / "LICENSE",
@@ -80,8 +83,14 @@ def main() -> int:
     shutil.copy2(WEB_DIR / "app.js", DIST_DIR / "app.js")
     shutil.copy2(WEB_DIR / "worker.js", DIST_DIR / "worker.js")
     shutil.copy2(WEB_DIR / "coi-sw.js", DIST_DIR / "coi-sw.js")
-    for name in ("irodori-common.js", "engine.html", "engine.js"):
+    for name in ("irodori-common.js", "engine.html", "engine.js", "engine-llm.js", "llm-worker.js"):
         shutil.copy2(WEB_DIR / name, DIST_DIR / name)
+    # 要約・ポッドキャスト用 LLM（無い場合はその機能だけ無効になる）
+    if (LLM_DIR / "lfm_web.wasm").is_file():
+        shutil.copy2(LLM_DIR / "lfm_web.js", DIST_DIR / "wasm" / "lfm_web.js")
+        shutil.copy2(LLM_DIR / "lfm_web.wasm", DIST_DIR / "wasm" / "lfm_web.wasm")
+    else:
+        print(f"[WARN] {LLM_DIR}/lfm_web.wasm がありません。要約ポッドキャスト機能は使えません", file=sys.stderr)
     shutil.copy2(WASM_DIR / "irodori_web.js", DIST_DIR / "wasm" / "irodori_web.js")
     shutil.copy2(WASM_DIR / "irodori_web.wasm", DIST_DIR / "wasm" / "irodori_web.wasm")
     shutil.copy2(BASE_DIR / "LICENSE", DIST_DIR / "LICENSE")

@@ -21,6 +21,16 @@
     },
   };
 
+  // 要約・ポッドキャスト原稿の生成に使う LLM（llm/ の lfm_web）
+  const LLM_MODEL = {
+    opfsKey: "lfm3-1.7b-qad-q4_0.gguf",
+    localPath: "models/LFM3-1.7B-QAD-Q4_0.gguf",
+    hfUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
+    label: "LFM3-1.7B QAD-Q4_0",
+    sizeGb: "1.05",
+    knownBytes: 1049615680,
+  };
+
   const CFG = window.IRODORI_CONFIG || { source: "local" };
   const IS_HF_MODE = CFG.source === "huggingface";
   const BASE_URL = new URL(".", window.location.href).href;
@@ -68,15 +78,16 @@
     return false;
   }
 
-  // irodori_web.js + worker.js を 1 つの Blob URL に結合して Worker を起動する
+  // wasm の JS ローダ + worker スクリプトを 1 つの Blob URL に結合して Worker を起動する
   // （pthread 用ネスト Worker もネットワーク通信なしでメモリ内起動できる）
-  async function createWorker() {
+  //   TTS: createWorker()  /  LLM: createWorker("lfm_web.js", "llm-worker.js")
+  async function createWorker(wasmJs = "irodori_web.js", workerJs = "worker.js") {
     const [wasmJsRes, workerJsRes] = await Promise.all([
-      fetch(BASE_URL + "wasm/irodori_web.js"),
-      fetch(BASE_URL + "worker.js"),
+      fetch(BASE_URL + "wasm/" + wasmJs),
+      fetch(BASE_URL + workerJs),
     ]);
-    if (!wasmJsRes.ok) throw new Error(`irodori_web.js 取得失敗: ${wasmJsRes.status}`);
-    if (!workerJsRes.ok) throw new Error(`worker.js 取得失敗: ${workerJsRes.status}`);
+    if (!wasmJsRes.ok) throw new Error(`${wasmJs} 取得失敗: ${wasmJsRes.status}`);
+    if (!workerJsRes.ok) throw new Error(`${workerJs} 取得失敗: ${workerJsRes.status}`);
     const [wasmJsText, workerJsText] = await Promise.all([wasmJsRes.text(), workerJsRes.text()]);
     const combined = `const BASE_URL = ${JSON.stringify(BASE_URL)};\n` + wasmJsText + "\n;\n" + workerJsText;
     const blob = new Blob([combined], { type: "application/javascript" });
@@ -85,6 +96,7 @@
 
   window.IrodoriCommon = {
     MODELS,
+    LLM_MODEL,
     CFG,
     IS_HF_MODE,
     BASE_URL,

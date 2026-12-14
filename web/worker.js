@@ -427,7 +427,7 @@ async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localMode
   });
 }
 
-async function handleSynthesize({ text, style, voiceCaption, seed, steps, threads }) {
+async function handleSynthesize({ text, style, voiceCaption, seed, steps, threads, exportVoice }) {
   if (!Module || !modelLoaded) {
     throw new Error("モデルが初期化されていません。先にモデルを読み込んでください。");
   }
@@ -460,7 +460,7 @@ async function handleSynthesize({ text, style, voiceCaption, seed, steps, thread
   }
 
   let voiceBytes = null;
-  if (voiceCaption && voiceCaption.trim().length > 0) {
+  if (exportVoice || (voiceCaption && voiceCaption.trim().length > 0)) {
     const vdPath = "/vd_last.voice.gguf";
     const erc = Module.ccall("irodori_export_last_voice", "number", ["string"], [vdPath]);
     if (erc === 0) {
@@ -643,7 +643,8 @@ self.onmessage = async (ev) => {
       await handleInit(data);
     } else if (type === "load_voice") {
       if (!Module || !modelLoaded) throw new Error("モデル未初期化です");
-      await loadVoice(null, null);
+      // voiceBytes: 声色参照 (.voice.gguf) のバイト列。省略/null で話者なしに戻す
+      await loadVoice(null, data.voiceBytes ? new Blob([data.voiceBytes]) : null);
       post("voice_loaded", {});
     } else if (type === "vd_history_list") {
       await handleVdHistoryList();
@@ -655,6 +656,8 @@ self.onmessage = async (ev) => {
       await handleVdHistoryApply(data);
     } else if (type === "synthesize") {
       await handleSynthesize(data);
+    } else if (type === "make_voice") {
+      await handleMakeVoice(data);
     }
   } catch (e) {
     const msg = e && e.stack ? `${e.message}\n${e.stack}` : String(e);

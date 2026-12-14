@@ -1,6 +1,9 @@
 # Docker ビルドコンテキストから除外（ホスト側の生成物・秘密情報を混入させない）
 .git
 .claude
+**/.claude
+*~
+**/*~
 build-*/
 dist/
 out*/

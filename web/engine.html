@@ -4,6 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>irodori エンジン</title>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-4708B8S6ES"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-4708B8S6ES');
+  </script>
   <style>
     body { font-family: system-ui, sans-serif; margin: 0; padding: 20px; background: #f8fafc; color: #0f172a; }
     main { max-width: 760px; margin: 0 auto; }
@@ -15,6 +22,7 @@
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
     button { padding: 6px 14px; border-radius: 6px; border: 1px solid #94a3b8; background: #fff; cursor: pointer; }
     button.primary { background: #059669; color: #fff; border-color: #059669; }
+    button.danger { color: #dc2626; border-color: #fca5a5; }
     button:disabled { opacity: .5; cursor: default; }
     progress { width: 100%; }
     #log { font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; max-height: 260px; overflow: auto; background: #0f172a; color: #e2e8f0; padding: 8px; border-radius: 6px; }
@@ -36,10 +44,26 @@
       </select>
       <button id="btn-load" class="primary" disabled>モデルを読み込む</button>
       <button id="btn-abort" disabled>ダウンロード中断</button>
+      <button id="btn-delete" class="danger" disabled>モデルを削除</button>
     </div>
     <div id="progress-wrap" style="display:none; margin-top:10px;">
       <progress id="progress" max="1" value="0"></progress>
       <div id="progress-text" class="muted"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div>要約用 LLM: <span id="llm-state">-</span></div>
+    <div id="llm-detail" class="muted"></div>
+    <div class="row">
+      <button id="btn-llm-load" disabled>要約用 LLM を読み込む</button>
+      <button id="btn-llm-abort" disabled>ダウンロード中断</button>
+      <button id="btn-llm-delete" class="danger" disabled>モデルを削除</button>
+      <span class="muted">ページを要約してポッドキャスト風に読み上げるときに使います（LFM3-1.7B・約 1.05 GB）</span>
+    </div>
+    <div id="llm-progress-wrap" style="display:none; margin-top:10px;">
+      <progress id="llm-progress" max="1" value="0"></progress>
+      <div id="llm-progress-text" class="muted"></div>
     </div>
   </div>
 
@@ -52,10 +76,18 @@
     <div class="muted">ログ</div>
     <div id="log"></div>
   </div>
-  <div class="muted">連携 API の仕様: docs/engine-api.md（window.postMessage, channel = "irodori-client" / "irodori-engine"）</div>
+  <div class="muted">
+    連携 API の仕様: docs/engine-api.md（window.postMessage, channel = "irodori-client" / "irodori-engine"） /
+    ライセンス: <a href="./LICENSE" target="_blank" rel="noopener noreferrer">LICENSE (Apache-2.0)</a> ・
+    <a href="./NOTICE.txt" target="_blank" rel="noopener noreferrer">NOTICE.txt</a>
+  </div>
+  <div class="muted" style="margin-top: 6px;">
+    アクセス情報の収集について: 本ページでは利用状況把握のため Google Analytics（Google タグ）によりページへのアクセス情報を収集しています。なお、拡張機能から渡される読み上げ対象の本文・音声・声色データ・閲覧メモ等の内容は外部サーバーへ一切送信されません。
+  </div>
 </main>
 <script src="./config.js"></script>
 <script src="./irodori-common.js"></script>
+<script src="./engine-llm.js"></script>
 <script src="./engine.js"></script>
 </body>
 </html>

@@ -10,8 +10,29 @@
 
 ARG EMSDK_IMAGE=emscripten/emsdk:7.0.5@sha256:b65cf3fb6a6737d45401458342164e1e5a1f20b5917bc4dc6c445bae6a0f10c1
 
+# ---- LLM (LFM3 / llama.cpp) のブラウザ用モジュール lfm_web ----
+# llama.cpp は固定コミットを取得し、llm/patches のパッチを当ててビルドする
+FROM ${EMSDK_IMAGE} AS llm
+ARG LLAMA_CPP_COMMIT=a10292098171621ff1daae85e880f6db0c0aeea4
+ENV LC_ALL=C.UTF-8 \
+    TZ=UTC \
+    SOURCE_DATE_EPOCH=0
+WORKDIR /llama.cpp
+RUN git init -q \
+ && git remote add origin https://github.com/ggml-org/llama.cpp.git \
+ && git fetch -q --depth 1 origin ${LLAMA_CPP_COMMIT} \
+ && git -c advice.detachedHead=false checkout -q FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "${LLAMA_CPP_COMMIT}"
+COPY llm /src/llm
+RUN git apply /src/llm/patches/llama.cpp-wasm.patch \
+ && emcmake cmake -S /src/llm -B /build-llm -DLLAMA_DIR=/llama.cpp -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm32 >/dev/null \
+ && cmake --build /build-llm --target lfm_web -j \
+ && ls -la /build-llm/lfm_web.*
+
+# ---- irodori (TTS) 本体・Web 一式・拡張 ----
 FROM ${EMSDK_IMAGE} AS build
 ARG EMSDK_IMAGE
+ARG LLAMA_CPP_COMMIT=a10292098171621ff1daae85e880f6db0c0aeea4
 # 出力を環境に依存させないための固定値（ビルドパス・ロケール・時刻・並列数）
 ENV LC_ALL=C.UTF-8 \
     TZ=UTC \
@@ -23,9 +44,11 @@ COPY src ./src
 COPY wasm ./wasm
 COPY web ./web
 COPY firefox-ext ./firefox-ext
+COPY llm ./llm
+COPY --from=llm /build-llm/lfm_web.js /build-llm/lfm_web.wasm ./build-llm/
 RUN make dist CMAKE=$(command -v cmake) \
  && mkdir -p /out/wasm \
- && cp build-web/irodori_web.js build-web/irodori_web.wasm /out/wasm/ \
+ && cp build-web/irodori_web.js build-web/irodori_web.wasm build-llm/lfm_web.js build-llm/lfm_web.wasm /out/wasm/ \
  && cp -a dist /out/dist \
  && python3 firefox-ext/build_ext.py /out/firefox-ext \
  && cp LICENSE NOTICE.txt /out/ \
@@ -33,7 +56,8 @@ RUN make dist CMAKE=$(command -v cmake) \
  && { echo "emcc:        $(emcc --version | head -1)"; \
       echo "image:       ${EMSDK_IMAGE}"; \
       echo "cmake:       $(cmake --version | head -1)"; \
-      echo "source_hash: $(cd /src && find CMakeLists.txt Makefile src wasm web firefox-ext -type f ! -name '*.log' ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"; \
+      echo "llama.cpp:   ${LLAMA_CPP_COMMIT} + llm/patches/llama.cpp-wasm.patch"; \
+      echo "source_hash: $(cd /src && find CMakeLists.txt Makefile src wasm web firefox-ext llm -type f ! -name '*.log' ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"; \
     } > BUILD_INFO.txt \
  && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS \
  && cat BUILD_INFO.txt && grep wasm/ SHA256SUMS
