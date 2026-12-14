@@ -243,7 +243,16 @@
     else setState("no_model");
   });
 
+  // ループバック (127.x.x.x / localhost / [::1]) で配信されているか
+  const IS_LOCAL_HOST = /^(127(\.\d{1,3}){3}|localhost|\[::1\])$/.test(location.hostname);
+
   async function boot() {
+    // 第三者サイトの iframe に埋め込まれての誤操作誘導（クリックジャッキング）や
+    // 資源消費を防ぐため、トップレベル以外では起動しない
+    if (window.top !== window) {
+      setState("error", "iframe 内では動作しません。engine.html を直接開いてください");
+      return;
+    }
     const isolated = await C.ensureCrossOriginIsolation(log);
     if (!isolated) {
       if (window.crossOriginIsolated !== true) setState("no_coi", "HTTPS か localhost で、COOP/COEP 付きで配信してください");
@@ -261,10 +270,15 @@
       setState("error", "Worker 初期化エラー: " + e.message);
       return;
     }
-    // OPFS に保存済みなら自動ロード（通信なし）。?autoload=1 なら未取得でもダウンロードして読み込む（開発・自動テスト用）
+    // OPFS に保存済みなら自動ロード（通信なし）。
+    // ?autoload=1 は未取得でも確認なしでダウンロードする開発・自動テスト用のため、ローカルホスト配信時のみ有効
+    // （公開サイトで有効だと、第三者がリンクを踏ませるだけで訪問者に 1.65 GB を取得させられる）
     if (await checkCached()) loadModel(false);
-    else if (params.get("autoload") === "1") loadModel(true);
-    else setState("no_model");
+    else if (params.get("autoload") === "1" && IS_LOCAL_HOST) loadModel(true);
+    else {
+      if (params.get("autoload") === "1") log("autoload=1 はローカルホストでのみ有効です（無視しました）");
+      setState("no_model");
+    }
   }
 
   setState("init");

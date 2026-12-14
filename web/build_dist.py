@@ -14,6 +14,10 @@ HEADERS_CONTENT = """/*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
   Cross-Origin-Resource-Policy: same-origin
+
+/engine.html
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
 """
 
 DIST_CONFIG_JS = """// 公開用設定（重みは Hugging Face からブラウザへ直接取得）

@@ -26,6 +26,11 @@ self.addEventListener("fetch", (event) => {
         headers.set("Cross-Origin-Opener-Policy", "same-origin");
         headers.set("Cross-Origin-Embedder-Policy", "require-corp");
         headers.set("Cross-Origin-Resource-Policy", "same-origin");
+        if (url.pathname.endsWith("/engine.html")) {
+          // エンジンページは他サイトへの埋め込みを禁止（クリックジャッキング対策）
+          headers.set("Content-Security-Policy", "frame-ancestors 'none'");
+          headers.set("X-Frame-Options", "DENY");
+        }
         return new Response(res.body, {
           status: res.status,
           statusText: res.statusText,
