@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>irodori エンジン</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 20px; background: #f8fafc; color: #0f172a; }
+    main { max-width: 760px; margin: 0 auto; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .sub { color: #475569; font-size: 13px; margin-bottom: 16px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+    #state { font-weight: 700; font-size: 16px; }
+    #state.ready { color: #059669; } #state.err { color: #dc2626; } #state.busy { color: #d97706; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+    button { padding: 6px 14px; border-radius: 6px; border: 1px solid #94a3b8; background: #fff; cursor: pointer; }
+    button.primary { background: #059669; color: #fff; border-color: #059669; }
+    button:disabled { opacity: .5; cursor: default; }
+    progress { width: 100%; }
+    #log { font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; max-height: 260px; overflow: auto; background: #0f172a; color: #e2e8f0; padding: 8px; border-radius: 6px; }
+    .muted { color: #64748b; font-size: 12px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>irodori エンジン</h1>
+  <div class="sub">拡張機能などから音声合成を受け付ける常駐ページです。このタブは開いたままにしてください（ピン留め推奨）。</div>
+
+  <div class="card">
+    <div>状態: <span id="state">初期化中...</span></div>
+    <div id="detail" class="muted"></div>
+    <div class="row">
+      <select id="model-select">
+        <option value="mf" selected>v5-Small-MF (4 step・高速)</option>
+        <option value="small">v5-Small (40 step)</option>
+      </select>
+      <button id="btn-load" class="primary" disabled>モデルを読み込む</button>
+      <button id="btn-abort" disabled>ダウンロード中断</button>
+    </div>
+    <div id="progress-wrap" style="display:none; margin-top:10px;">
+      <progress id="progress" max="1" value="0"></progress>
+      <div id="progress-text" class="muted"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div>受付: <span id="stats">0 件処理 / 待ち 0 件</span></div>
+    <div id="last-text" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <div class="muted">ログ</div>
+    <div id="log"></div>
+  </div>
+  <div class="muted">連携 API の仕様: docs/engine-api.md（window.postMessage, channel = "irodori-client" / "irodori-engine"）</div>
+</main>
+<script src="./config.js"></script>
+<script src="./irodori-common.js"></script>
+<script src="./engine.js"></script>
+</body>
+</html>

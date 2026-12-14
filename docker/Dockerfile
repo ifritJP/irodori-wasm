@@ -22,16 +22,18 @@ COPY CMakeLists.txt Makefile LICENSE NOTICE.txt ./
 COPY src ./src
 COPY wasm ./wasm
 COPY web ./web
+COPY firefox-ext ./firefox-ext
 RUN make dist CMAKE=$(command -v cmake) \
  && mkdir -p /out/wasm \
  && cp build-web/irodori_web.js build-web/irodori_web.wasm /out/wasm/ \
  && cp -a dist /out/dist \
+ && python3 firefox-ext/build_ext.py /out/firefox-ext \
  && cp LICENSE NOTICE.txt /out/ \
  && cd /out \
  && { echo "emcc:        $(emcc --version | head -1)"; \
       echo "image:       ${EMSDK_IMAGE}"; \
       echo "cmake:       $(cmake --version | head -1)"; \
-      echo "source_hash: $(cd /src && find CMakeLists.txt Makefile src wasm web -type f ! -name '*.log' ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"; \
+      echo "source_hash: $(cd /src && find CMakeLists.txt Makefile src wasm web firefox-ext -type f ! -name '*.log' ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"; \
     } > BUILD_INFO.txt \
  && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS \
  && cat BUILD_INFO.txt && grep wasm/ SHA256SUMS

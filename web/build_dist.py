@@ -55,6 +55,9 @@ def main() -> int:
         WEB_DIR / "app.js",
         WEB_DIR / "worker.js",
         WEB_DIR / "coi-sw.js",
+        WEB_DIR / "irodori-common.js",
+        WEB_DIR / "engine.html",
+        WEB_DIR / "engine.js",
         WASM_DIR / "irodori_web.js",
         WASM_DIR / "irodori_web.wasm",
         BASE_DIR / "LICENSE",
@@ -73,6 +76,8 @@ def main() -> int:
     shutil.copy2(WEB_DIR / "app.js", DIST_DIR / "app.js")
     shutil.copy2(WEB_DIR / "worker.js", DIST_DIR / "worker.js")
     shutil.copy2(WEB_DIR / "coi-sw.js", DIST_DIR / "coi-sw.js")
+    for name in ("irodori-common.js", "engine.html", "engine.js"):
+        shutil.copy2(WEB_DIR / name, DIST_DIR / name)
     shutil.copy2(WASM_DIR / "irodori_web.js", DIST_DIR / "wasm" / "irodori_web.js")
     shutil.copy2(WASM_DIR / "irodori_web.wasm", DIST_DIR / "wasm" / "irodori_web.wasm")
     shutil.copy2(BASE_DIR / "LICENSE", DIST_DIR / "LICENSE")

@@ -3,6 +3,7 @@ build-*/
 dist/
 out/
 out-verify/
+out-ext/
 
 # Model & audio binaries
 *.gguf

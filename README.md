@@ -55,6 +55,12 @@ make docker-verify   # キャッシュなし再ビルドでバイト一致を検
 
 Emscripten 7.0.5 のイメージを digest 固定で使用し、誰がビルドしても同一バイナリになります。詳細は [docs/docker-build.md](docs/docker-build.md)。
 
+### Firefox 拡張サンプル（Web ページの読み上げ）
+
+[firefox-ext/](firefox-ext/README.md) に、閲覧中のページの選択範囲や本文を読み上げる Firefox 拡張のサンプルがあります。
+Firefox の拡張内部では SharedArrayBuffer が使えないため、COOP/COEP 付きの「エンジンページ」（`engine.html`）をタブで開いて合成させます。
+外部連携 API は [docs/engine-api.md](docs/engine-api.md) を参照してください。
+
 Node.js でのベンチマーク用バイナリ（`build-simd/bench.js`）をビルドする場合：
 
 ```bash
@@ -63,7 +69,7 @@ make build-node
 
 ## Cloudflare Pages / GitHub Pages へのデプロイ
 
-`make dist` で生成される `dist/` ディレクトリ（計 11 ファイル、約 775 KiB）をそのままデプロイできます。モデルの重み（約 1.65 GB）はブラウザから Hugging Face へ直接ダウンロードされます。
+`make dist` で生成される `dist/` ディレクトリ（計 14 ファイル）をそのままデプロイできます。モデルの重み（約 1.65 GB）はブラウザから Hugging Face へ直接ダウンロードされます。
 
 ### Cloudflare Pages（推奨）
 `_headers` によりサーバー側で `COOP` / `COEP` ヘッダが付与されるため、リロードなしで即座に動作します。
