@@ -293,12 +293,19 @@
     }
     if (running && matchesCancel(running.req, jobId, clientId)) {
       running.cancelled = true;
-      Atomics.store(stopFlag, 0, 1); // 生成ループは譲らずに回るので、メッセージではなく共有フラグで止める
+      if (stopFlag) Atomics.store(stopFlag, 0, 1); // 生成ループは譲らずに回るので、メッセージではなく共有フラグで止める
       if (worker) worker.postMessage({ type: "stop" });
     }
   }
 
-  const stopFlag = new Int32Array(new SharedArrayBuffer(4));
+  // SharedArrayBuffer は crossOriginIsolated の時だけ存在する。GitHub Pages では初回表示時は未有効で
+  // coi-sw.js によるリロード後に有効になるため、読み込み時ではなく最初の生成時に作る
+  // （読み込み時に作ると例外で LLM 自体が未定義になり、engine.js の起動とリロードまで止まる）。
+  let stopFlag = null;
+  function getStopFlag() {
+    if (!stopFlag) stopFlag = new Int32Array(new SharedArrayBuffer(4));
+    return stopFlag;
+  }
 
   async function pump() {
     if (running || state !== "ready") return;
@@ -323,7 +330,7 @@
           });
     try {
       worker.postMessage({ type: "set_threads", threads });
-      Atomics.store(stopFlag, 0, 0);
+      Atomics.store(getStopFlag(), 0, 0);
       const d = await call(
         {
           type: "generate",
