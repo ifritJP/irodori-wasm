@@ -2,7 +2,7 @@ DOCKER_OUT ?= out
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build-web build-node dist serve clean docker-build docker-verify firefox-ext
+.PHONY: help build-web build-node dist serve clean docker-build docker-verify
 
 help: ## このヘルプを表示 (既定ターゲット)
 	@echo "使い方: make <ターゲット>"
@@ -34,12 +34,8 @@ serve: ## out/dist を http://127.0.0.1:8765/ で配信
 	@test -f $(SERVE_DIR)/engine.html || { echo "[ERROR] $(SERVE_DIR)/engine.html がありません。先に make docker-build を実行してください" >&2; exit 1; }
 	python3 web/serve.py --dir $(SERVE_DIR) --host 127.0.0.1 --port 8765
 
-# Firefox 拡張サンプルを zip 化 (out-ext/irodori-firefox-ext-<ver>.zip)
-firefox-ext: ## Firefox 拡張サンプルを zip 化 (out-ext/)
-	python3 firefox-ext/build_ext.py out-ext
-
 # --- Docker 再現ビルド (ホストに emsdk 不要) ---
-# 成果物: $(DOCKER_OUT)/wasm/irodori_web.{js,wasm}, dist/, firefox-ext/*.zip, SHA256SUMS, BUILD_INFO.txt
+# 成果物: $(DOCKER_OUT)/wasm/irodori_web.{js,wasm}, dist/, SHA256SUMS, BUILD_INFO.txt
 
 docker-build: ## Docker で再現ビルド (成果物: out/)
 	rm -rf $(DOCKER_OUT)
@@ -55,4 +51,4 @@ docker-verify: docker-build ## キャッシュなし再ビルドでバイト一�
 	@echo "OK: 再ビルド結果がバイト一致しました"
 
 clean: ## ビルド成果物を削除
-	rm -rf build-web build-simd dist out out-verify out-ext
+	rm -rf build-web build-simd dist out out-verify

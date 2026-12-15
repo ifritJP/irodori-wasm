@@ -44,9 +44,9 @@ make serve           # out/dist を http://127.0.0.1:8765/ で配信（ローカ
 詳細は [docs/docker-build.md](docs/docker-build.md) を参照してください。
 （`make dist` は Docker の中で使う内部ターゲットです。emsdk を有効にしたホストで直接実行することもできます。）
 
-### Firefox 拡張サンプル（Web ページの読み上げ）
+### エンジンページ（ブラウザ拡張との連携）
 
-[firefox-ext/](firefox-ext/src/README.md) に、閲覧中のページの選択範囲や本文を読み上げる Firefox 拡張のサンプルがあります。
+`engine.html` は、ブラウザ拡張などから閲覧中のページの選択範囲や本文を読み上げるための「エンジンページ」です。
 Firefox の拡張内部では SharedArrayBuffer が使えないため、COOP/COEP 付きの「エンジンページ」（`engine.html`）をタブで開いて合成させます。
 ページを要約し、ポッドキャスト風の原稿にしてから読み上げるモードもあります。要約にはブラウザ内の LLM（LFM3-1.7B、llama.cpp の WASM 版。ソースは [llm/](llm/README.md)）を使います。
 外部連携 API は [docs/engine-api.md](docs/engine-api.md) を参照してください。

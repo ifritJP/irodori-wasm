@@ -30,7 +30,6 @@ docker build -f docker/Dockerfile --target artifact --output type=local,dest=out
 | `wasm/irodori_web.js`, `wasm/irodori_web.wasm` | Firefox 拡張などに組み込む WASM 本体と Emscripten ローダ |
 | `wasm/lfm_web.js`, `wasm/lfm_web.wasm` | 要約・ポッドキャスト原稿用 LLM（llama.cpp + LFM3。ソースは [llm/](../llm/README.md)） |
 | `dist/` | Web デモ一式（`make dist` と同じ内容。拡張連携用の `engine.html` を含む） |
-| `firefox-ext/irodori-firefox-ext-<ver>.zip` | Firefox 拡張サンプル（[firefox-ext/src/README.md](../firefox-ext/src/README.md)） |
 | `SHA256SUMS` | 全成果物の sha256 |
 | `BUILD_INFO.txt` | emcc / cmake バージョン、使用イメージ（digest 付き）、ソースツリーのハッシュ |
 | `LICENSE`, `NOTICE.txt` | ライセンス表記（拡張へ同梱すること） |
