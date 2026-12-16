@@ -20,11 +20,11 @@
       knownBytes: 1658369632,
     },
     // dena-ai/Irodori-TTS-v5-Small-PDD-2step（MIT）の DiT を v5-Small の Q8_0 GGUF へ差し替えたもの
-    // （tools/pdd_to_gguf.py で生成）。hfUrl が null の間は HF 配信モードでは選べない。
+    // （tools/pdd_to_gguf.py で生成、SHA-256 10d981ec…）。hfUrl を null にすると HF 配信モードでは選べなくなる。
     pdd2: {
       opfsKey: "irodori-v5-pdd2-q8.gguf",
       localPath: "models/irodori-v5-pdd2-q8.gguf",
-      hfUrl: null,
+      hfUrl: "https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF/resolve/main/Irodori-TTS-1.3B-v5-PDD2-Q8_0.gguf",
       label: "v5-Small-PDD (2 step・Voice Design 対応)",
       sizeGb: "1.66",
       knownBytes: 1658412896,

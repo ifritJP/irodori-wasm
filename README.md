@@ -96,5 +96,5 @@ GitHub Pages はカスタム HTTP ヘッダを設定できませんが、`out/di
 - **モデル重み**: MIT License
   - [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) / [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF)
   - [Aratako/Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim)
-  - [dena-ai/Irodori-TTS-v5-Small-PDD-2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)（v5-Small の DiT を 2 step に蒸留。Voice Design 対応。GGUF は `tools/pdd_to_gguf.py` で v5-Small の Q8_0 の DiT を差し替えて作成。HF への登録前は `web/serve.py --model-pdd2` によるローカル配信でのみ選べます）
+  - [dena-ai/Irodori-TTS-v5-Small-PDD-2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)（v5-Small の DiT を 2 step に蒸留。Voice Design 対応。GGUF は `tools/pdd_to_gguf.py` で v5-Small の Q8_0 の DiT を差し替えて作成し、[ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF](https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF) で配布）
   - GGUF 変換: [sakasegawa/Irodori-TTS-v5-Small-MF-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) / [sakasegawa/Irodori-TTS-v5-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF)
