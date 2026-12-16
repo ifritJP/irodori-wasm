@@ -22,14 +22,36 @@
   };
 
   // 要約・ポッドキャスト原稿の生成に使う LLM（llm/ の lfm_web）
-  const LLM_MODEL = {
-    opfsKey: "lfm3-1.7b-qad-q4_0.gguf",
-    localPath: "models/LFM3-1.7B-QAD-Q4_0.gguf",
-    hfUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
-    label: "LFM3-1.7B QAD-Q4_0",
-    sizeGb: "1.05",
-    knownBytes: 1049615680,
-  };
+  // 選択できる LLM。template はエンジン側で付けるチャットテンプレートの種類（engine-llm.js の CHAT_TEMPLATES）。
+  // 先頭が既定。id は engine.html の選択の保存と status の llmModelId に使う
+  const LLM_MODELS = [
+    {
+      id: "lfm3-1.7b",
+      opfsKey: "lfm3-1.7b-qad-q4_0.gguf",
+      localPath: "models/LFM3-1.7B-QAD-Q4_0.gguf",
+      hfUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
+      label: "LFM3-1.7B QAD-Q4_0",
+      sizeGb: "1.05",
+      knownBytes: 1049615680,
+      template: "lfm",
+      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の利用者は商用利用不可）",
+      licenseUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LICENSE",
+    },
+    {
+      // 公式（Qwen）の GGUF 配布が無いため、unsloth の変換版（同じ Apache-2.0）を使う
+      id: "qwen3.5-2b",
+      opfsKey: "qwen3.5-2b-q4_0.gguf",
+      localPath: "models/Qwen3.5-2B-Q4_0.gguf",
+      hfUrl: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_0.gguf",
+      label: "Qwen3.5-2B Q4_0",
+      sizeGb: "1.21",
+      knownBytes: 1214873856,
+      template: "qwen35",
+      license: "Apache-2.0（商用利用の制限なし）",
+      licenseUrl: "https://huggingface.co/Qwen/Qwen3.5-2B",
+    },
+  ];
+  const LLM_MODEL = LLM_MODELS[0];
 
   const CFG = window.IRODORI_CONFIG || { source: "local" };
   const IS_HF_MODE = CFG.source === "huggingface";
@@ -97,6 +119,7 @@
   window.IrodoriCommon = {
     MODELS,
     LLM_MODEL,
+    LLM_MODELS,
     CFG,
     IS_HF_MODE,
     BASE_URL,

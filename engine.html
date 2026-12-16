@@ -54,12 +54,16 @@
 
   <div class="card">
     <div>要約用 LLM: <span id="llm-state">-</span></div>
+    <div class="row">
+      <label>モデル: <select id="llm-model-select"></select></label>
+      <span id="llm-model-note" class="muted"></span>
+    </div>
     <div id="llm-detail" class="muted"></div>
     <div class="row">
       <button id="btn-llm-load" disabled>要約用 LLM を読み込む</button>
       <button id="btn-llm-abort" disabled>ダウンロード中断</button>
       <button id="btn-llm-delete" class="danger" disabled>モデルを削除</button>
-      <span class="muted">ページを要約してポッドキャスト風に読み上げるときに使います（LFM3-1.7B・約 1.05 GB）</span>
+      <span class="muted">ページの要約（ポッドキャスト風の読み上げ）・和訳・閲覧メモに使います。モデルごとに別々に保存され、切り替えても再ダウンロードは不要です</span>
     </div>
     <div id="llm-progress-wrap" style="display:none; margin-top:10px;">
       <progress id="llm-progress" max="1" value="0"></progress>
@@ -83,6 +87,11 @@
   </div>
   <div class="muted" style="margin-top: 6px;">
     アクセス情報の収集について: 本ページでは利用状況把握のため Google Analytics（Google タグ）によりページへのアクセス情報を収集しています。なお、拡張機能から渡される読み上げ対象の本文・音声・声色データ・閲覧メモ等の内容は外部サーバーへ一切送信されません。
+  </div>
+  <div class="muted" style="margin-top: 6px;">
+    要約用 LLM（LFM3-1.7B）の商用利用について: LFM3-1.7B は <a href="https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LFM Open License v1.0</a> で提供されています。
+    年間売上が 1,000 万米ドル以上の利用者（法人の場合は親会社・子会社など支配関係にあるグループ全体で判定）による商用利用は、このライセンスでは許諾されていません（Liquid AI との別途契約が必要です）。
+    年間売上がこれ未満の個人・事業者の利用、非商用・研究目的の利用はこの制限の対象外です。詳細はライセンス本文を確認してください。
   </div>
 </main>
 <script src="./config.js"></script>
