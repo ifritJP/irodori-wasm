@@ -19,6 +19,16 @@
       sizeGb: "1.66",
       knownBytes: 1658369632,
     },
+    // dena-ai/Irodori-TTS-v5-Small-PDD-2step（MIT）の DiT を v5-Small の Q8_0 GGUF へ差し替えたもの
+    // （tools/pdd_to_gguf.py で生成、SHA-256 10d981ec…）。hfUrl を null にすると HF 配信モードでは選べなくなる。
+    pdd2: {
+      opfsKey: "irodori-v5-pdd2-q8.gguf",
+      localPath: "models/irodori-v5-pdd2-q8.gguf",
+      hfUrl: "https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF/resolve/main/Irodori-TTS-1.3B-v5-PDD2-Q8_0.gguf",
+      label: "v5-Small-PDD (2 step・Voice Design 対応)",
+      sizeGb: "1.66",
+      knownBytes: 1658412896,
+    },
   };
 
   // 要約・ポッドキャスト原稿の生成に使う LLM（llm/ の lfm_web）
@@ -34,7 +44,7 @@
       sizeGb: "1.05",
       knownBytes: 1049615680,
       template: "lfm",
-      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の利用者は商用利用不可）",
+      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の企業は商用利用不可）",
       licenseUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LICENSE",
     },
     {
@@ -59,6 +69,29 @@
 
   function modelFetchUrl(spec) {
     return IS_HF_MODE ? spec.hfUrl : BASE_URL + spec.localPath;
+  }
+
+  // 現在の配信モードで取得先があるか（HF 未登録のモデルは HF 配信モードでは選べない）
+  function modelAvailable(spec) {
+    return !IS_HF_MODE || !!spec.hfUrl;
+  }
+
+  // 既定の TTS モデル。v5-Small-PDD（2 step・Voice Design 対応）を使い、取得先が無い配信では MF にする
+  function defaultModelId() {
+    return modelAvailable(MODELS.pdd2) ? "pdd2" : "mf";
+  }
+
+  // <select> のうち取得先のないモデルを選べなくし、選択中がそれなら既定へ戻す
+  function markUnavailableModels(selectEl) {
+    for (const opt of selectEl.options) {
+      const spec = MODELS[opt.value];
+      if (spec && !modelAvailable(spec)) {
+        opt.disabled = true;
+        opt.textContent += "（準備中）";
+      }
+    }
+    const cur = selectEl.options[selectEl.selectedIndex];
+    if (!cur || cur.disabled) selectEl.value = defaultModelId();
   }
 
   function modelDownloadUrl(spec) {
@@ -125,6 +158,9 @@
     BASE_URL,
     modelFetchUrl,
     modelDownloadUrl,
+    modelAvailable,
+    defaultModelId,
+    markUnavailableModels,
     ensureCrossOriginIsolation,
     createWorker,
   };

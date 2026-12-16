@@ -410,6 +410,7 @@ async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localMode
   const kernelInfo = Module.UTF8ToString(Module._irodori_kernel_info());
   const hasCaption = Module._irodori_has_caption() === 1;
   const isMeanflow = Module._irodori_is_meanflow() === 1;
+  const isPdd = Module._irodori_is_pdd() === 1;
   const defaultSteps = Module._irodori_default_steps();
   if (opfsKey) {
     post("opfs_status", await getOpfsStatus(opfsKey));
@@ -422,6 +423,7 @@ async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localMode
     kernelInfo,
     hasCaption,
     isMeanflow,
+    isPdd,
     defaultSteps,
     wasmMemoryMiB: Math.round(Module.HEAPU8.buffer.byteLength / (1024 * 1024)),
   });

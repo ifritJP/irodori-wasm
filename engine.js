@@ -4,8 +4,9 @@
 //   送信: { channel: "irodori-engine", type: "status" | "result" | "script_sentence" | "script_done" | "llm_line" | "llm_done" | "voice_result" | "voice_made" | "error", clientId?, ... }
 
 (function () {
-  const API_VERSION = 4; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
+  const API_VERSION = 5; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
   //                         4: LLM の選択（status の llmModelId / llmModel）と llm_generate の user（テンプレートはエンジンが付ける）
+  //                         5: set_model の modelId に "pdd2"（v5-Small-PDD 2step）を追加
   const C = window.IrodoriCommon;
   const LLM = window.IrodoriEngineLLM;
   const $ = (id) => document.getElementById(id);
@@ -44,7 +45,7 @@
   }
 
   function spec() {
-    return C.MODELS[modelSelectEl.value] || C.MODELS.mf;
+    return C.MODELS[modelSelectEl.value] || C.MODELS[C.defaultModelId()];
   }
 
   function send(msg, transfer) {
@@ -61,7 +62,7 @@
       version: API_VERSION,
       state,
       info,
-      modelId: modelSelectEl.value || "mf",
+      modelId: modelSelectEl.value || C.defaultModelId(),
       model: spec().label,
       queued: queue.length,
       threads,
@@ -599,9 +600,13 @@
       updateStats();
       pump();
     } else if (m.type === "set_model") {
-      const modelId = m.modelId === "small" ? "small" : m.modelId === "mf" ? "mf" : "";
+      const modelId = typeof m.modelId === "string" && Object.hasOwn(C.MODELS, m.modelId) ? m.modelId : "";
       if (!modelId) {
-        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "modelId は mf または small を指定してください" }, clientId));
+        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "modelId は mf / small / pdd2 のいずれかを指定してください" }, clientId));
+        return;
+      }
+      if (!C.modelAvailable(C.MODELS[modelId])) {
+        send(withClient({ type: "error", id: m.id, code: "unavailable", message: `${modelId} はこの配信では取得先が未設定です` }, clientId));
         return;
       }
       if (state === "loading" || !worker) {
@@ -695,7 +700,9 @@
       if (window.crossOriginIsolated !== true) setState("no_coi", "HTTPS か localhost で、COOP/COEP 付きで配信してください");
       return;
     }
-    if (params.get("model") === "small") modelSelectEl.value = "small";
+    C.markUnavailableModels(modelSelectEl);
+    const qModel = params.get("model");
+    if (qModel && Object.hasOwn(C.MODELS, qModel) && C.modelAvailable(C.MODELS[qModel])) modelSelectEl.value = qModel;
     try {
       await startWorker();
     } catch (e) {

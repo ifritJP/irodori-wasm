@@ -253,8 +253,9 @@
         <div style="margin-bottom: 12px;">
           <label for="model-select">モデル種別</label>
           <select id="model-select">
-            <option value="mf" selected>v5-Small-MF (4 step・高速・約5倍速)</option>
-            <option value="small">v5-Small (40 step・Voice Design 対応)</option>
+            <option value="pdd2" selected>v5-Small-PDD (2 step・高速・Voice Design 対応)</option>
+            <option value="mf">v5-Small-MF (4 step・高速・約5倍速)</option>
+            <option value="small">v5-Small (40 step・Voice Design 対応・高品質)</option>
           </select>
         </div>
 
@@ -324,8 +325,8 @@
       <textarea id="text-input">こんにちは！ブラウザの中だけで、こんなに感情豊かな日本語の音声が作れるんですよ！すごいと思いませんか？</textarea>
 
       <div style="margin-top: 12px;">
-        <label for="voice-caption-input" id="voice-caption-label">Voice Design (声質指定・v5-Small 専用)</label>
-        <textarea id="voice-caption-input" rows="3" style="min-height: 88px;" placeholder="v5-Small ロード時に利用可能 (例: 明るく元気な若い女性の声、少し高めのトーンでハキハキと話す)" disabled></textarea>
+        <label for="voice-caption-input" id="voice-caption-label">Voice Design (声質指定・v5-Small / v5-Small-PDD)</label>
+        <textarea id="voice-caption-input" rows="3" style="min-height: 88px;" placeholder="v5-Small / v5-Small-PDD ロード時に利用可能 (例: 明るく元気な若い女性の声、少し高めのトーンでハキハキと話す)" disabled></textarea>
       </div>
 
       <div class="grid" style="margin-top: 10px;">
@@ -373,7 +374,7 @@
         </div>
       </div>
       <div id="vd-history-list" class="vd-list">
-        <div class="hint">まだ履歴はありません。v5-Small をロードして Voice Design を入力して生成すると自動で追加されます。</div>
+        <div class="hint">まだ履歴はありません。v5-Small か v5-Small-PDD をロードして Voice Design を入力して生成すると自動で追加されます。</div>
       </div>
     </div>
 

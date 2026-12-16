@@ -32,6 +32,12 @@ Irodori-TTS v5 WebAssembly (WASM SIMD) Browser Demo — Third-Party Notices
    - GGUF conversions by sakasegawa / nyosegawa:
      https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF
      https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF
+   - dena-ai/Irodori-TTS-v5-Small-PDD-2step (DiT distilled by DeNA from
+     Aratako/Irodori-TTS-v5-Small; MIT, Copyright (c) 2026 Aratako)
+     (https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)
+     Its GGUF (model id "pdd2") is made by tools/pdd_to_gguf.py from the
+     sakasegawa v5-Small Q8_0 GGUF with the DiT tensors replaced, and is
+     hosted at https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF
 
 ----------------------------------------------------------------------
 llama.cpp license text (applies to wasm/lfm_web.*):
