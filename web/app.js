@@ -167,7 +167,7 @@ function renderVdHistory() {
   if (!vdHistoryItems.length) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "まだ履歴はありません。v5-Small をロードして Voice Design を入力して生成すると自動で追加されます。";
+    empty.textContent = "まだ履歴はありません。v5-Small か v5-Small-PDD をロードして Voice Design を入力して生成すると自動で追加されます。";
     vdHistoryListEl.appendChild(empty);
     return;
   }
@@ -290,15 +290,16 @@ async function initWorker() {
         voiceCaptionLabel.textContent = "Voice Design (声質指定・入力時は参照音声なし)";
         voiceCaptionInput.placeholder = "例: 明るく元気な若い女性の声、少し高めのトーン";
       } else {
-        voiceCaptionLabel.textContent = "Voice Design (※現在のモデルは非対応・v5-Small が必要)";
+        voiceCaptionLabel.textContent = "Voice Design (※現在のモデルは非対応・v5-Small か v5-Small-PDD が必要)";
         voiceCaptionInput.value = "";
-        voiceCaptionInput.placeholder = "v5-Small ロード時に利用可能";
+        voiceCaptionInput.placeholder = "v5-Small / v5-Small-PDD ロード時に利用可能";
       }
 
-      const modeName = d.isMeanflow ? `v5-Small-MF (既定 ${d.defaultSteps} step)` : `v5-Small (既定 ${d.defaultSteps} step・Voice Design 対応)`;
+      const shortName = d.isMeanflow ? "v5-Small-MF" : d.isPdd ? "v5-Small-PDD" : "v5-Small";
+      const modeName = `${shortName} (既定 ${d.defaultSteps} step${d.hasCaption ? "・Voice Design 対応" : ""})`;
       if (modelSummaryBadge) {
         modelSummaryBadge.className = "summary-badge ok";
-        modelSummaryBadge.textContent = `準備完了: ${d.isMeanflow ? "v5-Small-MF" : "v5-Small"}`;
+        modelSummaryBadge.textContent = `準備完了: ${shortName}`;
       }
       modelStatus.className = "status-box ok";
       modelStatus.textContent =
@@ -398,6 +399,7 @@ function getVoiceConfig() {
   return { voiceUrl: null, localVoiceFile: null };
 }
 
+window.IrodoriCommon.markUnavailableModels(modelSelectEl);
 modelSelectEl.addEventListener("change", () => {
   updateNormalDownloadLink();
   refreshOpfsStatus();

@@ -138,6 +138,11 @@ int irodori_is_meanflow() {
 }
 
 EMSCRIPTEN_KEEPALIVE
+int irodori_is_pdd() {
+    return (g_state.synth && g_state.synth->pdd()) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
 int irodori_default_steps() {
     return g_state.synth ? g_state.synth->default_steps() : 0;
 }

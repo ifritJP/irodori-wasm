@@ -24,6 +24,7 @@ Firefox 162 で実測したところ、拡張機能の内部（拡張ページ�
 | パラメータ | 意味 |
 |:--|:--|
 | `model=small` | v5-Small（40 step）を使う（既定は MF） |
+| `model=pdd2` | v5-Small-PDD（2 step、Voice Design 対応）を使う。取得先が未設定の配信では無視される |
 | `autoload=1` | OPFS にモデル（TTS・要約用 LLM）が無い場合でも、確認なしでダウンロードして読み込む（開発・自動テスト用。**127.0.0.1 / localhost で配信している場合のみ有効**） |
 
 OPFS にモデルが保存済みなら、`autoload` を付けなくても通信なしで自動的に読み込みます。
@@ -44,7 +45,7 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 | `podcast` | `id`, `text`, `title?`, `jobId?`, `clientId?` | ページ本文を要約用 LLM でポッドキャスト風の読み上げ原稿にする。原稿は 1 文できるたびに `script_sentence` で返る（音声合成はしない。各文を `synthesize` に回すのは呼び出し側） |
 | `llm_generate` | `id`, `user` または `prompt`, `jobId?`, `clientId?`, `sampling?`, `maxTokens?`, `priority?`, `split?` | 汎用 LLM 生成（`version` 3 以降）。`user`（`version` 4 以降、推奨）はユーザー発話だけのテキストで、エンジンが選択中の LLM のチャットテンプレートを付けて実行する。`prompt` はテンプレート込みの生プロンプトをそのまま実行する（`version` 3 互換。LFM3 の書式で書かれたものは他の LLM では品質が落ちる）。両方の指定はエラー。上限 16,000 文字（テンプレート込み）。1 行（`split="line"`、既定）または 1 文（`split="sentence"`）できるたびに `llm_line`、完了時に `llm_done` を返す。`maxTokens` は 1〜2000（既定 900）。`priority` は `"high"`（既定）または `"low"`（`high` の待ちが空のときだけ実行。実行中に `high` が来ても中断しない）。`sampling` は `{ temp?, topK?, topP?, repeatPenalty?, seed? }` |
 | `set_voice` | `id`, `data` (ArrayBuffer / `null`), `clientId?` | 声色参照（`.voice.gguf`）を設定する。以後の `synthesize` すべてに効く。`null` で解除。モデル再読込後も自動で付け直す。画面には表示しない |
-| `set_model` | `id`, `modelId` (`"mf"` / `"small"`), `clientId?` | TTS モデルを切り替える。OPFS に保存済みならそのまま自動ロード、未取得なら `no_model` 状態へ遷移する |
+| `set_model` | `id`, `modelId` (`"mf"` / `"small"` / `"pdd2"`), `clientId?` | TTS モデルを切り替える。OPFS に保存済みならそのまま自動ロード、未取得なら `no_model` 状態へ遷移する。取得先が未設定のモデル（HF 登録前の `pdd2` など）は `unavailable` エラー |
 | `make_voice` | `id`, `wav` (ArrayBuffer), `normalizeLufs?`, `clientId?` | 参照音声（16/24/32-bit PCM か 32-bit float の WAV、最長 120 秒）から `.voice.gguf` を作る。作った声はそのまま適用される。画面には表示しない |
 | `cancel` | `jobId?`, `clientId?` | 指定した `jobId` の待ち行列（合成・LLM 生成）を破棄する（省略時は全件、`clientId` 指定時はそのクライアントの要求のみ）。実行中の合成 1 件は止まらない。LLM 生成は途中で止まる |
 
@@ -62,7 +63,7 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 | `voice_result` | `id`, `clientId?`, `ok`, `applied` | `set_voice` の結果。`applied: false` はモデル読込後に適用されることを表す |
 | `model_result` | `id`, `clientId?`, `ok`, `modelId`, `state` | `set_model` の結果 |
 | `voice_made` | `id`, `clientId?`, `data` (ArrayBuffer, .voice.gguf), `tookSeconds` | `make_voice` の結果 |
-| `error` | `id`, `jobId`, `clientId?`, `code`, `message` | `code`: `no_model` / `no_coi` / `error` / `bad_request` / `synth_failed` / `bad_voice` / `llm_unavailable` / `llm_no_model` / `llm_error` / `llm_empty` / `llm_failed` |
+| `error` | `id`, `jobId`, `clientId?`, `code`, `message` | `code`: `no_model` / `no_coi` / `error` / `bad_request` / `synth_failed` / `bad_voice` / `llm_unavailable` / `llm_no_model` / `llm_error` / `llm_empty` / `llm_failed` / `unavailable`（`set_model` で取得先のないモデル） |
 
 `state` は `init` → `no_coi` / `no_model` / `loading` → `ready`（失敗時は `error`）と変わります。
 `no_model` の間に届いた要求は、すぐ `error`（`code: "no_model"`）で返されます。

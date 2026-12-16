@@ -19,6 +19,16 @@
       sizeGb: "1.66",
       knownBytes: 1658369632,
     },
+    // dena-ai/Irodori-TTS-v5-Small-PDD-2step（MIT）の DiT を v5-Small の Q8_0 GGUF へ差し替えたもの
+    // （tools/pdd_to_gguf.py で生成）。hfUrl が null の間は HF 配信モードでは選べない。
+    pdd2: {
+      opfsKey: "irodori-v5-pdd2-q8.gguf",
+      localPath: "models/irodori-v5-pdd2-q8.gguf",
+      hfUrl: null,
+      label: "v5-Small-PDD (2 step・Voice Design 対応)",
+      sizeGb: "1.66",
+      knownBytes: 1658412896,
+    },
   };
 
   // 要約・ポッドキャスト原稿の生成に使う LLM（llm/ の lfm_web）
@@ -59,6 +69,22 @@
 
   function modelFetchUrl(spec) {
     return IS_HF_MODE ? spec.hfUrl : BASE_URL + spec.localPath;
+  }
+
+  // 現在の配信モードで取得先があるか（HF 未登録のモデルは HF 配信モードでは選べない）
+  function modelAvailable(spec) {
+    return !IS_HF_MODE || !!spec.hfUrl;
+  }
+
+  // <select> のうち取得先のないモデルを選べなくする
+  function markUnavailableModels(selectEl) {
+    for (const opt of selectEl.options) {
+      const spec = MODELS[opt.value];
+      if (spec && !modelAvailable(spec)) {
+        opt.disabled = true;
+        opt.textContent += "（準備中）";
+      }
+    }
   }
 
   function modelDownloadUrl(spec) {
@@ -125,6 +151,8 @@
     BASE_URL,
     modelFetchUrl,
     modelDownloadUrl,
+    modelAvailable,
+    markUnavailableModels,
     ensureCrossOriginIsolation,
     createWorker,
   };

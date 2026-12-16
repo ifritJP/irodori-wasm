@@ -599,9 +599,13 @@
       updateStats();
       pump();
     } else if (m.type === "set_model") {
-      const modelId = m.modelId === "small" ? "small" : m.modelId === "mf" ? "mf" : "";
+      const modelId = typeof m.modelId === "string" && Object.hasOwn(C.MODELS, m.modelId) ? m.modelId : "";
       if (!modelId) {
-        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "modelId は mf または small を指定してください" }, clientId));
+        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "modelId は mf / small / pdd2 のいずれかを指定してください" }, clientId));
+        return;
+      }
+      if (!C.modelAvailable(C.MODELS[modelId])) {
+        send(withClient({ type: "error", id: m.id, code: "unavailable", message: `${modelId} はこの配信では取得先が未設定です` }, clientId));
         return;
       }
       if (state === "loading" || !worker) {
@@ -695,7 +699,9 @@
       if (window.crossOriginIsolated !== true) setState("no_coi", "HTTPS か localhost で、COOP/COEP 付きで配信してください");
       return;
     }
-    if (params.get("model") === "small") modelSelectEl.value = "small";
+    C.markUnavailableModels(modelSelectEl);
+    const qModel = params.get("model");
+    if (qModel && Object.hasOwn(C.MODELS, qModel) && C.modelAvailable(C.MODELS[qModel])) modelSelectEl.value = qModel;
     try {
       await startWorker();
     } catch (e) {
