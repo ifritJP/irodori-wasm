@@ -20,6 +20,7 @@ class IrodoriWebHandler(SimpleHTTPRequestHandler):
     mf_model_path: Path | None = None
     small_model_path: Path | None = None
     llm_model_path: Path | None = None
+    llm_qwen_model_path: Path | None = None
     logger: logging.Logger = logging.getLogger("irodori_web_server")
 
     def end_headers(self) -> None:
@@ -45,6 +46,8 @@ class IrodoriWebHandler(SimpleHTTPRequestHandler):
             return self.small_model_path
         if path == "/models/LFM3-1.7B-QAD-Q4_0.gguf":
             return self.llm_model_path
+        if path == "/models/Qwen3.5-2B-Q4_0.gguf":
+            return self.llm_qwen_model_path
         if path.startswith("/wasm/"):
             rel = path[len("/wasm/"):]
             for root in (self.serve_dir / "wasm", self.wasm_dir):
@@ -135,6 +138,7 @@ def main() -> int:
     parser.add_argument("--model-mf", default=None, help="Optional local MF GGUF path (for web/ local mode)")
     parser.add_argument("--model-small", default=None, help="Optional local Small GGUF path (for web/ local mode)")
     parser.add_argument("--model-llm", default=None, help="Optional local LFM3-1.7B-QAD-Q4_0 GGUF path (summary LLM, local mode)")
+    parser.add_argument("--model-llm-qwen", default=None, help="Optional local Qwen3.5-2B-Q4_0 GGUF path (summary LLM, local mode)")
     parser.add_argument("--cert", default=None, help="TLS cert PEM path (enables HTTPS)")
     parser.add_argument("--key", default=None, help="TLS key PEM path (enables HTTPS)")
     parser.add_argument("--log", default="serve.log", help="Log file path")
@@ -156,6 +160,7 @@ def main() -> int:
     IrodoriWebHandler.mf_model_path = Path(args.model_mf).resolve() if args.model_mf else None
     IrodoriWebHandler.small_model_path = Path(args.model_small).resolve() if args.model_small else None
     IrodoriWebHandler.llm_model_path = Path(args.model_llm).resolve() if args.model_llm else None
+    IrodoriWebHandler.llm_qwen_model_path = Path(args.model_llm_qwen).resolve() if args.model_llm_qwen else None
     IrodoriWebHandler.logger = logger
 
     scheme = "https" if (args.cert and args.key) else "http"

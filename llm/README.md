@@ -8,7 +8,10 @@ lfm3-wasm（このリポジトリ外の試作）から、ブラウザ用モジ�
 - ビルドは `docker/Dockerfile` の `llm` ステージで行います（llama.cpp を固定コミットで取得 → パッチ適用 → `lfm_web.{js,wasm}`）。
   出力は `out/dist/wasm/lfm_web.{js,wasm}` です。
 
-モデル: [LiquidAI/LFM3-1.7B-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) の `LFM3-1.7B-QAD-Q4_0.gguf`（約 1.0 GB）。
+モデル（エンジンページで選択）:
+- [LiquidAI/LFM3-1.7B-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) の `LFM3-1.7B-QAD-Q4_0.gguf`（約 1.0 GB、LFM Open License v1.0）
+- [unsloth/Qwen3.5-2B-GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) の `Qwen3.5-2B-Q4_0.gguf`（約 1.2 GB、Apache-2.0）。
+  同じ WASM ビルドで動作確認済み（Node・12 スレッドで prefill 約 157 tok/s、生成 約 35 tok/s。LFM3 は約 216 / 44 tok/s）
 重みは配布物に含めず、利用者のブラウザが Hugging Face から直接取得します（モデルのライセンスはモデルカードを参照）。
 
 実測（Ryzen 9 9900X、12 スレッド、Node）: prefill 約 190〜230 tok/s、生成 約 42 tok/s。

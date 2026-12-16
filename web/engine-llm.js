@@ -7,10 +7,13 @@
   const MODEL_STORE_KEY = "irodori.llmModelId"; // engine.html で選んだ LLM（オリジンの localStorage に保存）
 
   // チャットテンプレート: 呼び出し側は「ユーザー発話」だけを渡し、モデルごとの書式はエンジンが付ける。
-  // いずれも思考（thinking）を空にして、すぐ回答を書かせる
+  // いずれも思考（thinking）を空にして、すぐ回答を書かせる。
+  // Qwen3.5 は短い指示だと中国語で答えることがある（実測: 和訳指示に中国語訳を返した）ため、日本語を指定する system を付ける
+  const QWEN_SYSTEM = "あなたは日本語で回答するアシスタントです。指示がない限り、必ず日本語で出力してください。";
   const CHAT_TEMPLATES = {
     lfm: (u) => `<|im_start|>user\n${u}<|im_end|>\n<|im_start|>assistant\n<think></think>`,
-    qwen35: (u) => `<|im_start|>user\n${u}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n`,
+    qwen35: (u) =>
+      `<|im_start|>system\n${QWEN_SYSTEM}<|im_end|>\n<|im_start|>user\n${u}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n`,
     gemma: (u) => `<start_of_turn>user\n${u}<end_of_turn>\n<start_of_turn>model\n`,
   };
 
