@@ -44,7 +44,7 @@
       sizeGb: "1.05",
       knownBytes: 1049615680,
       template: "lfm",
-      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の利用者は商用利用不可）",
+      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の企業は商用利用不可）",
       licenseUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LICENSE",
     },
     {

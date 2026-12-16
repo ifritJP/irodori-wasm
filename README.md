@@ -48,7 +48,7 @@ make serve           # out/dist を http://127.0.0.1:8765/ で配信（ローカ
 
 `engine.html` は、ブラウザ拡張などから閲覧中のページの選択範囲や本文を読み上げるための「エンジンページ」です。
 Firefox の拡張内部では SharedArrayBuffer が使えないため、COOP/COEP 付きの「エンジンページ」（`engine.html`）をタブで開いて合成させます。
-ページを要約し、ポッドキャスト風の原稿にしてから読み上げるモードもあります。要約にはブラウザ内の LLM（llama.cpp の WASM 版。ソースは [llm/](llm/README.md)）を使い、エンジンページで LFM3-1.7B（LFM Open License v1.0。年間売上 1,000 万米ドル以上の利用者は商用利用不可）と Qwen3.5-2B（Apache-2.0）から選べます。
+ページを要約し、ポッドキャスト風の原稿にしてから読み上げるモードもあります。要約にはブラウザ内の LLM（llama.cpp の WASM 版。ソースは [llm/](llm/README.md)）を使い、エンジンページで LFM3-1.7B（LFM Open License v1.0。年間売上 1,000 万米ドル以上の企業は商用利用不可）と Qwen3.5-2B（Apache-2.0）から選べます。
 外部連携 API は [docs/engine-api.md](docs/engine-api.md) を参照してください。
 
 Node.js でのベンチマーク用バイナリ（`build-simd/bench.js`）をビルドする場合：
