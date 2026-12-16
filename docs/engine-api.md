@@ -42,7 +42,7 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 | `hello` | – | 現在の `status` を返させる |
 | `synthesize` | `id`, `text`, `jobId?`, `clientId?`, `seed?`, `style?`, `voiceCaption?`, `lockVoice?`, `saveVoiceFromCaption?`, `steps?` | 1 件の合成要求。待ち行列に積まれ、順に処理される（`voiceCaption` は v5-Small の Voice Design 用。`saveVoiceFromCaption: true` で 1 ピース目のキャプション生成から `.voice.gguf` を作成・即適用し `result.voiceBytes` で返す） |
 | `podcast` | `id`, `text`, `title?`, `jobId?`, `clientId?` | ページ本文を要約用 LLM でポッドキャスト風の読み上げ原稿にする。原稿は 1 文できるたびに `script_sentence` で返る（音声合成はしない。各文を `synthesize` に回すのは呼び出し側） |
-| `llm_generate` | `id`, `prompt`, `jobId?`, `clientId?`, `sampling?`, `maxTokens?`, `priority?`, `split?` | 汎用 LLM 生成（`version` 3 以降）。プロンプト（上限 16,000 文字）をそのまま実行し、1 行（`split="line"`、既定）または 1 文（`split="sentence"`）できるたびに `llm_line`、完了時に `llm_done` を返す。`maxTokens` は 1〜2000（既定 900）。`priority` は `"high"`（既定）または `"low"`（`high` の待ちが空のときだけ実行。実行中に `high` が来ても中断しない）。`sampling` は `{ temp?, topK?, topP?, repeatPenalty?, seed? }` |
+| `llm_generate` | `id`, `user` または `prompt`, `jobId?`, `clientId?`, `sampling?`, `maxTokens?`, `priority?`, `split?` | 汎用 LLM 生成（`version` 3 以降）。`user`（`version` 4 以降、推奨）はユーザー発話だけのテキストで、エンジンが選択中の LLM のチャットテンプレートを付けて実行する。`prompt` はテンプレート込みの生プロンプトをそのまま実行する（`version` 3 互換。LFM3 の書式で書かれたものは他の LLM では品質が落ちる）。両方の指定はエラー。上限 16,000 文字（テンプレート込み）。1 行（`split="line"`、既定）または 1 文（`split="sentence"`）できるたびに `llm_line`、完了時に `llm_done` を返す。`maxTokens` は 1〜2000（既定 900）。`priority` は `"high"`（既定）または `"low"`（`high` の待ちが空のときだけ実行。実行中に `high` が来ても中断しない）。`sampling` は `{ temp?, topK?, topP?, repeatPenalty?, seed? }` |
 | `set_voice` | `id`, `data` (ArrayBuffer / `null`), `clientId?` | 声色参照（`.voice.gguf`）を設定する。以後の `synthesize` すべてに効く。`null` で解除。モデル再読込後も自動で付け直す。画面には表示しない |
 | `set_model` | `id`, `modelId` (`"mf"` / `"small"`), `clientId?` | TTS モデルを切り替える。OPFS に保存済みならそのまま自動ロード、未取得なら `no_model` 状態へ遷移する |
 | `make_voice` | `id`, `wav` (ArrayBuffer), `normalizeLufs?`, `clientId?` | 参照音声（16/24/32-bit PCM か 32-bit float の WAV、最長 120 秒）から `.voice.gguf` を作る。作った声はそのまま適用される。画面には表示しない |
@@ -52,7 +52,7 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 
 | type | フィールド | 説明 |
 |:--|:--|:--|
-| `status` | `version`, `state`, `info`, `modelId`, `model`, `queued`, `threads`, `llmState`, `llmInfo`, `llmQueued` | 状態が変わるたびに送信される。`version` 2 以降で `podcast` / `set_voice`、`version` 3 以降で `llm_generate` / `clientId` / `set_model` に対応 |
+| `status` | `version`, `state`, `info`, `modelId`, `model`, `queued`, `threads`, `llmState`, `llmInfo`, `llmQueued`, `llmModelId`, `llmModel` | 状態が変わるたびに送信される。`version` 2 以降で `podcast` / `set_voice`、`version` 3 以降で `llm_generate` / `clientId` / `set_model`、`version` 4 以降で `llm_generate` の `user` と `llmModelId`（選択中の LLM の id）/ `llmModel`（表示名）に対応 |
 | `result` | `id`, `jobId`, `clientId?`, `pcm` (Float32Array, mono), `sampleRate`, `stats`, `voiceBytes?` | 合成結果（`saveVoiceFromCaption: true` 時は生成した `.voice.gguf` の ArrayBuffer を `voiceBytes` に含む） |
 | `script_sentence` | `id`, `jobId`, `clientId?`, `index`, `text` | `podcast` の原稿 1 文 |
 | `script_done` | `id`, `jobId`, `clientId?`, `text`, `stats` | `podcast` の原稿が完成した（`text` は全文） |
@@ -72,7 +72,9 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 それでも wasm が異常終了した場合は、その要求に `error` を返し、Worker を作り直してモデルと声色を読み直します（数秒）。
 
 `llmState`（要約用 LLM）は `unavailable`（`wasm/lfm_web.wasm` が無い）/ `init` / `no_model` / `loading` / `ready` / `busy` / `error` です。
-LLM（LFM3-1.7B QAD-Q4_0、約 1.05 GB）は TTS とは別の Worker で動き、エンジンタブの「要約用 LLM を読み込む」で取得します。
+LLM は TTS とは別の Worker で動き、エンジンタブの「モデル」で選んで「要約用 LLM を読み込む」で取得します（選択はエンジンページのオリジンに保存）。
+モデルごとに OPFS に別々に保存されるので、切り替えても再ダウンロードは不要です。切り替えは読み込み中・生成中にはできません。
+選べる LLM と各ライセンスは `web/irodori-common.js` の `LLM_MODELS` を参照してください（既定は LFM3-1.7B QAD-Q4_0、約 1.05 GB）。
 OPFS に保存済みなら自動で読み込みます。入力は先頭 6000 文字までです。原稿生成と音声合成は並行して進みます。
 
 ### 例（content script から）

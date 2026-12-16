@@ -4,7 +4,8 @@
 //   送信: { channel: "irodori-engine", type: "status" | "result" | "script_sentence" | "script_done" | "llm_line" | "llm_done" | "voice_result" | "voice_made" | "error", clientId?, ... }
 
 (function () {
-  const API_VERSION = 3; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
+  const API_VERSION = 4; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
+  //                         4: LLM の選択（status の llmModelId / llmModel）と llm_generate の user（テンプレートはエンジンが付ける）
   const C = window.IrodoriCommon;
   const LLM = window.IrodoriEngineLLM;
   const $ = (id) => document.getElementById(id);
@@ -66,6 +67,8 @@
       threads,
       llmState: LLM.state,
       llmInfo: LLM.info,
+      llmModelId: LLM.model.id,
+      llmModel: LLM.model.label,
       llmQueued: LLM.queued || 0,
     };
   }
@@ -425,6 +428,9 @@
     el.className = st === "ready" ? "ready" : st === "error" || st === "unavailable" ? "err" : st === "init" ? "" : "busy";
     $("llm-detail").textContent = LLM.info || "";
     $("btn-llm-load").disabled = !["no_model", "error"].includes(st);
+    $("llm-model-select").disabled = !["no_model", "ready", "error", "unavailable"].includes(st);
+    $("llm-model-select").value = LLM.model.id;
+    renderLlmNote();
     const btnLlmDel = $("btn-llm-delete");
     if (btnLlmDel) btnLlmDel.disabled = !["ready", "error"].includes(st);
     if (st !== "loading") {
@@ -432,6 +438,35 @@
       $("btn-llm-abort").disabled = true;
     }
     send(statusMsg());
+  }
+  // LLM の選択肢とライセンス表示
+  function renderLlmNote() {
+    const M = LLM.model;
+    const note = $("llm-model-note");
+    note.textContent = `約 ${M.sizeGb} GB・ライセンス: `;
+    const a = document.createElement("a");
+    a.href = M.licenseUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = M.license;
+    note.appendChild(a);
+  }
+  {
+    const sel = $("llm-model-select");
+    for (const m of LLM.models) {
+      const o = document.createElement("option");
+      o.value = m.id;
+      o.textContent = `${m.label}（約 ${m.sizeGb} GB）`;
+      sel.appendChild(o);
+    }
+    sel.value = LLM.model.id;
+    renderLlmNote();
+    sel.addEventListener("change", () => {
+      LLM.selectModel(sel.value).catch((e) => {
+        log("[LLM][ERROR] " + e.message);
+        sel.value = LLM.model.id;
+      });
+    });
   }
   $("btn-llm-load").addEventListener("click", () => {
     const M = LLM.model;
@@ -501,19 +536,16 @@
         }
       );
     } else if (m.type === "llm_generate") {
-      // 汎用プロンプト生成（プロンプトは呼び出し側が構築し、1 行または 1 文ごとに llm_line、完了時に llm_done を返す）
-      const prompt = typeof m.prompt === "string" ? m.prompt : "";
-      if (!prompt.trim()) {
-        send(withClient({ type: "error", id: m.id, jobId: m.jobId, code: "bad_request", message: "prompt が空です" }, clientId));
-        return;
-      }
+      // 汎用プロンプト生成（1 行または 1 文ごとに llm_line、完了時に llm_done を返す）。
+      // user（ユーザー発話のみ。テンプレートはエンジンが付ける）か prompt（テンプレート込み）のどちらか。検証は LLM.generate で行う
       if (!processing) lastTextEl.textContent = "LLM 生成中...";
       LLM.generate(
         {
           id: m.id,
           jobId: m.jobId,
           clientId,
-          prompt,
+          user: m.user,
+          prompt: m.prompt,
           sampling: m.sampling,
           maxTokens: m.maxTokens,
           priority: m.priority,

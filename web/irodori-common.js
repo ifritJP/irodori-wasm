@@ -22,14 +22,23 @@
   };
 
   // 要約・ポッドキャスト原稿の生成に使う LLM（llm/ の lfm_web）
-  const LLM_MODEL = {
-    opfsKey: "lfm3-1.7b-qad-q4_0.gguf",
-    localPath: "models/LFM3-1.7B-QAD-Q4_0.gguf",
-    hfUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
-    label: "LFM3-1.7B QAD-Q4_0",
-    sizeGb: "1.05",
-    knownBytes: 1049615680,
-  };
+  // 選択できる LLM。template はエンジン側で付けるチャットテンプレートの種類（engine-llm.js の CHAT_TEMPLATES）。
+  // 先頭が既定。id は engine.html の選択の保存と status の llmModelId に使う
+  const LLM_MODELS = [
+    {
+      id: "lfm3-1.7b",
+      opfsKey: "lfm3-1.7b-qad-q4_0.gguf",
+      localPath: "models/LFM3-1.7B-QAD-Q4_0.gguf",
+      hfUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
+      label: "LFM3-1.7B QAD-Q4_0",
+      sizeGb: "1.05",
+      knownBytes: 1049615680,
+      template: "lfm",
+      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の利用者は商用利用不可）",
+      licenseUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LICENSE",
+    },
+  ];
+  const LLM_MODEL = LLM_MODELS[0];
 
   const CFG = window.IRODORI_CONFIG || { source: "local" };
   const IS_HF_MODE = CFG.source === "huggingface";
@@ -97,6 +106,7 @@
   window.IrodoriCommon = {
     MODELS,
     LLM_MODEL,
+    LLM_MODELS,
     CFG,
     IS_HF_MODE,
     BASE_URL,

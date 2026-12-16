@@ -3,7 +3,32 @@
 
 (function () {
   const C = window.IrodoriCommon;
-  const M = C.LLM_MODEL;
+  const MODELS = C.LLM_MODELS;
+  const MODEL_STORE_KEY = "irodori.llmModelId"; // engine.html で選んだ LLM（オリジンの localStorage に保存）
+
+  // チャットテンプレート: 呼び出し側は「ユーザー発話」だけを渡し、モデルごとの書式はエンジンが付ける。
+  // いずれも思考（thinking）を空にして、すぐ回答を書かせる
+  const CHAT_TEMPLATES = {
+    lfm: (u) => `<|im_start|>user\n${u}<|im_end|>\n<|im_start|>assistant\n<think></think>`,
+    qwen35: (u) => `<|im_start|>user\n${u}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n`,
+    gemma: (u) => `<start_of_turn>user\n${u}<end_of_turn>\n<start_of_turn>model\n`,
+  };
+
+  function storedModel() {
+    let id = null;
+    try {
+      id = localStorage.getItem(MODEL_STORE_KEY);
+    } catch {}
+    return MODELS.find((m) => m.id === id) || MODELS[0];
+  }
+  let M = storedModel();
+  for (const m of MODELS) {
+    if (!CHAT_TEMPLATES[m.template]) throw new Error(`LLM ${m.id}: 未知のチャットテンプレート ${m.template}`);
+  }
+
+  function wrapUser(user) {
+    return CHAT_TEMPLATES[M.template](user);
+  }
   const N_CTX = 8192;
   const MAX_INPUT_CHARS = 6000; // podcast で要約対象にする本文の最大文字数（先頭から）
   const MAX_PROMPT_CHARS = 16000; // 汎用 llm_generate のプロンプト最大文字数（n_ctx=8192 からの安全上限）
@@ -118,6 +143,33 @@
     }
   }
 
+  // LLM を切り替える。読み込み済みのモデルは Worker ごと破棄し、新しいモデルが OPFS にあれば読み込む（通信なし）。
+  // 生成中・読み込み中は切り替えない（呼び出し側でボタンを無効にしている）
+  async function selectModel(id) {
+    const next = MODELS.find((m) => m.id === id);
+    if (!next) throw new Error(`未知の LLM: ${id}`);
+    if (next === M) return;
+    if (state === "loading" || state === "busy" || running) throw new Error("LLM の読み込み中・生成中は切り替えられません");
+    M = next;
+    try {
+      localStorage.setItem(MODEL_STORE_KEY, M.id);
+    } catch {}
+    log(`[LLM] モデルを切り替えます: ${M.label}`);
+    if (!worker) return; // unavailable / init 前: init で読み込まれる
+    try {
+      worker.terminate();
+    } catch {}
+    worker = null;
+    setState("init", `${M.label} に切り替え中...`);
+    try {
+      await spawnWorker();
+      await load(false);
+    } catch (e) {
+      log("[LLM][ERROR] モデル切り替え失敗: " + e.message);
+      setState("error", e.message);
+    }
+  }
+
   // ---- ポッドキャスト原稿 ----
   function buildPrompt(title, text) {
     const body = text.length > MAX_INPUT_CHARS ? text.slice(0, MAX_INPUT_CHARS) + "\n（以下省略）" : text;
@@ -131,7 +183,7 @@
       "- 最後に一言でまとめて、「ではまた次回」で終える\n" +
       "- です・ます調の話し言葉で、全体で300〜500文字\n\n" +
       `# タイトル\n${title || "（なし）"}\n\n# ページ本文\n${body}`;
-    return `<|im_start|>user\n${user}<|im_end|>\n<|im_start|>assistant\n<think></think>`;
+    return wrapUser(user);
   }
 
   // 読み上げに向かない記号・ラベルを落とす
@@ -259,15 +311,24 @@
     });
   }
 
-  // req: { id, jobId, clientId?, prompt, sampling?, maxTokens?, priority?: "high"|"low", split?: "line"|"sentence" }
+  // req: { id, jobId, clientId?, user | prompt, sampling?, maxTokens?, priority?: "high"|"low", split?: "line"|"sentence" }
+  //   user: ユーザー発話のみ（version 4 以降）。選択中のモデルのチャットテンプレートで包んで実行する
+  //   prompt: テンプレート込みの生プロンプト（version 3 互換。LFM3 の書式なので他のモデルでは品質が落ちる）
   // cb: { line(index, text), done(fullText, stats), error(code, message) }
   function generate(req, cb) {
     if (!checkAvailable(cb)) return;
-    const prompt = typeof req.prompt === "string" ? req.prompt : "";
-    if (!prompt.trim()) {
-      cb.error("bad_request", "prompt が空です");
+    const hasUser = typeof req.user === "string";
+    const hasPrompt = typeof req.prompt === "string";
+    if (hasUser && hasPrompt) {
+      cb.error("bad_request", "user と prompt は同時に指定できません");
       return;
     }
+    const raw = hasUser ? req.user : hasPrompt ? req.prompt : "";
+    if (!raw.trim()) {
+      cb.error("bad_request", hasUser ? "user が空です" : "prompt が空です");
+      return;
+    }
+    const prompt = hasUser ? wrapUser(raw) : raw;
     if (prompt.length > MAX_PROMPT_CHARS) {
       cb.error("bad_request", `prompt が長すぎます（上限 ${MAX_PROMPT_CHARS} 文字、受信 ${prompt.length} 文字）`);
       return;
@@ -401,6 +462,11 @@
     get queued() {
       return highQueue.length + lowQueue.length;
     },
-    model: M,
+    get model() {
+      return M;
+    },
+    models: MODELS,
+    selectModel,
+    wrapUser,
   };
 })();
