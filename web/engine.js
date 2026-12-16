@@ -4,8 +4,9 @@
 //   送信: { channel: "irodori-engine", type: "status" | "result" | "script_sentence" | "script_done" | "llm_line" | "llm_done" | "voice_result" | "voice_made" | "error", clientId?, ... }
 
 (function () {
-  const API_VERSION = 4; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
+  const API_VERSION = 5; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
   //                         4: LLM の選択（status の llmModelId / llmModel）と llm_generate の user（テンプレートはエンジンが付ける）
+  //                         5: set_model の modelId に "pdd2"（v5-Small-PDD 2step）を追加
   const C = window.IrodoriCommon;
   const LLM = window.IrodoriEngineLLM;
   const $ = (id) => document.getElementById(id);
