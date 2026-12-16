@@ -17,7 +17,9 @@ Irodori-TTS v5 WebAssembly (WASM SIMD) Browser Demo — Third-Party Notices
 
 3. Summary LLM model (not redistributed; downloaded by the user's browser)
    - LiquidAI/LFM3-1.7B-GGUF, LFM3-1.7B-QAD-Q4_0.gguf
-     (https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) — see the model card for its license.
+     (https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) — LFM Open License v1.0.
+     Commercial use by a person or legal entity (including its controlled group)
+     with annual revenue of US$10,000,000 or more is not licensed under it.
 
 4. Models (MIT License)
    - Aratako/Irodori-TTS-v5-Small / Aratako/Irodori-TTS-v5-Small-MF
