@@ -1,6 +1,6 @@
 # irodori-wasm
 
-日本語音声合成モデル **Irodori-TTS v5** (`v5-Small-MF` / `v5-Small` / `v5-Small-PDD 2step`) を、サーバー側推論なしで **Web ブラウザ単体（WebAssembly SIMD128 + Relaxed SIMD + pthreads + OPFS）** で高速動作させるランタイム＆デモページです。
+日本語音声合成モデル **Irodori-TTS v5** (`v5-Small-PDD 2step`（既定） / `v5-Small-MF` / `v5-Small`) を、サーバー側推論なしで **Web ブラウザ単体（WebAssembly SIMD128 + Relaxed SIMD + pthreads + OPFS）** で高速動作させるランタイム＆デモページです。
 
 [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu)（Apache License 2.0）をベースに、WASM SIMD カーネル・4 GiB メモリ上限対策・ブラウザ用フロントエンドを追加した派生版です。
 

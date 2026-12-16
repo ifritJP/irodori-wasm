@@ -66,7 +66,7 @@ function confirmDownload(spec) {
 }
 
 function currentModelSpec() {
-  return MODELS[modelSelectEl.value] || MODELS.mf;
+  return MODELS[modelSelectEl.value] || MODELS[window.IrodoriCommon.defaultModelId()];
 }
 
 function appendLog(msg) {

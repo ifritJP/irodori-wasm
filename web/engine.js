@@ -45,7 +45,7 @@
   }
 
   function spec() {
-    return C.MODELS[modelSelectEl.value] || C.MODELS.mf;
+    return C.MODELS[modelSelectEl.value] || C.MODELS[C.defaultModelId()];
   }
 
   function send(msg, transfer) {
@@ -62,7 +62,7 @@
       version: API_VERSION,
       state,
       info,
-      modelId: modelSelectEl.value || "mf",
+      modelId: modelSelectEl.value || C.defaultModelId(),
       model: spec().label,
       queued: queue.length,
       threads,

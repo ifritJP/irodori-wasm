@@ -76,7 +76,12 @@
     return !IS_HF_MODE || !!spec.hfUrl;
   }
 
-  // <select> のうち取得先のないモデルを選べなくする
+  // 既定の TTS モデル。v5-Small-PDD（2 step・Voice Design 対応）を使い、取得先が無い配信では MF にする
+  function defaultModelId() {
+    return modelAvailable(MODELS.pdd2) ? "pdd2" : "mf";
+  }
+
+  // <select> のうち取得先のないモデルを選べなくし、選択中がそれなら既定へ戻す
   function markUnavailableModels(selectEl) {
     for (const opt of selectEl.options) {
       const spec = MODELS[opt.value];
@@ -85,6 +90,8 @@
         opt.textContent += "（準備中）";
       }
     }
+    const cur = selectEl.options[selectEl.selectedIndex];
+    if (!cur || cur.disabled) selectEl.value = defaultModelId();
   }
 
   function modelDownloadUrl(spec) {
@@ -152,6 +159,7 @@
     modelFetchUrl,
     modelDownloadUrl,
     modelAvailable,
+    defaultModelId,
     markUnavailableModels,
     ensureCrossOriginIsolation,
     createWorker,

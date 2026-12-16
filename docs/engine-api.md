@@ -23,8 +23,9 @@ Firefox 162 で実測したところ、拡張機能の内部（拡張ページ�
 
 | パラメータ | 意味 |
 |:--|:--|
-| `model=small` | v5-Small（40 step）を使う（既定は MF） |
-| `model=pdd2` | v5-Small-PDD（2 step、Voice Design 対応）を使う。取得先が未設定の配信では無視される |
+| `model=mf` | v5-Small-MF（4 step）を使う |
+| `model=small` | v5-Small（40 step）を使う |
+| `model=pdd2` | v5-Small-PDD（2 step、Voice Design 対応）を使う。**既定**（取得先が未設定の配信では MF が既定） |
 | `autoload=1` | OPFS にモデル（TTS・要約用 LLM）が無い場合でも、確認なしでダウンロードして読み込む（開発・自動テスト用。**127.0.0.1 / localhost で配信している場合のみ有効**） |
 
 OPFS にモデルが保存済みなら、`autoload` を付けなくても通信なしで自動的に読み込みます。
