@@ -25,7 +25,7 @@ std::string number(double v) {
 }  // namespace
 
 Options::Options(const Gguf & m, const Synthesizer & synth) : synth_(synth) {
-    const bool rf = !synth.meanflow(), caption = synth.has_caption(), style = synth.has_style(), tags = synth.has_tags();
+    const bool rf = !synth.guidance_free(), caption = synth.has_caption(), style = synth.has_style(), tags = synth.has_tags();
     const double inf = INFINITY;
     const int longest = (int) std::floor(m.f64("irodori-tts.length.max_seconds") * (double) m.u64("speech.sample_rate") /
                                          (double) m.u64("irodori-tts.codec.hop_length"));
@@ -89,8 +89,8 @@ void Options::check(const std::string & name, const JsonScalar & value) const {
         const std::string why = name == "original_text"     ? "; irodori-cpu does not continue preceding speech"
                                 : name == "voice_caption"   ? "; this model was not trained with voice captions, so choose the voice with a reference"
                                 : it == specs_.end()        ? ""
-                                : !synth_.meanflow()        ? ""
-                                                            : "; a MeanFlow model folded the guidance into its training";
+                                : !synth_.guidance_free()   ? ""
+                                                            : "; a MeanFlow or PDD model folded the guidance into its training";
         throw RequestError("unsupported", "this model does not take " + name + why, name);
     }
     const Spec & s = it->second;
@@ -140,7 +140,7 @@ Request Options::request(const std::string & text, const Values & values, uint64
     if (has("tail_std_threshold")) tail.std_threshold = (float) num("tail_std_threshold");
     if (has("tail_mean_threshold")) tail.mean_threshold = (float) num("tail_mean_threshold");
     r.tail = tail;
-    if (!synth_.meanflow()) r.guidance = guidance_of(synth_.default_guidance(), values);
+    if (!synth_.guidance_free()) r.guidance = guidance_of(synth_.default_guidance(), values);
     return r;
 }
 

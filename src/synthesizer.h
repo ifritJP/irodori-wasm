@@ -77,6 +77,8 @@ public:
 
     int sample_rate() const { return codec_.sample_rate(); }
     bool meanflow() const { return dit_.meanflow(); }
+    bool pdd() const { return dit_.pdd(); }
+    bool guidance_free() const { return dit_.guidance_free(); }
     bool has_caption() const { return text_.has(Condition::Caption); }
     bool has_style() const { return text_.has(Condition::Style); }
     bool has_tags() const { return tags_; }

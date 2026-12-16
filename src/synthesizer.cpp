@@ -85,7 +85,7 @@ Voice Synthesizer::load_voice(const std::string & path) const {
 Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voice) {
     // The request's settings, checked as speech.cpp's Synthesizer::check() checks them, before any work.
     const bool reference = voice.tokens > 0;
-    if (r.guidance && meanflow()) throw std::logic_error("a MeanFlow model takes no guidance");
+    if (r.guidance && guidance_free()) throw std::logic_error("a MeanFlow or PDD model takes no guidance");
     const std::string caption = has_caption() ? caption_text(r.caption, caption_prefix_) : "";
     if (caption.empty() && !caption_text(r.caption, "").empty()) {
         throw RequestError("unsupported", "this model was not trained with voice captions; choose the voice with a reference, or leave out voice_caption",
@@ -105,11 +105,15 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
         if (idle) throw RequestError("invalid_argument", std::string("keep_tail leaves the tail uncut, so ") + idle + " has no effect; leave out one of them", idle);
     }
     const int steps = r.steps > 0 ? r.steps : sampler_.default_steps();
+    if (pdd() && steps != dit_.pdd_steps()) {
+        throw RequestError("invalid_argument", "this PDD model samples in exactly " + std::to_string(dit_.pdd_steps()) + " steps; leave out steps or give that number",
+                           "steps");
+    }
     duration_.check(r.length);
     const std::string normalized = normalize_text(r.text);
     if (normalized.empty()) throw RequestError("invalid_argument", "the text is empty after normalization; give a text to speak", "text");
-    const std::optional<std::string> untagged = !meanflow() && tags_ ? strip_tags(normalized) : std::nullopt;
-    const Guidance guidance = meanflow() ? Guidance{} : sampler_.check(r.guidance ? *r.guidance : sampler_.guidance(), steps,
+    const std::optional<std::string> untagged = !guidance_free() && tags_ ? strip_tags(normalized) : std::nullopt;
+    const Guidance guidance = guidance_free() ? Guidance{} : sampler_.check(r.guidance ? *r.guidance : sampler_.guidance(), steps,
                                                                        {reference, !caption.empty(), !style.empty(), untagged.has_value()});
 
     Result out;

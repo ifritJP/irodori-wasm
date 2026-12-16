@@ -38,8 +38,14 @@ const char * const kSectionWeights[] = {"text", "text", "speaker", "speaker", "c
 
 Dit::Dit(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels), linears_(model, kernels, kernels.precision) {
     const std::string flow = m_.str("irodori-tts.flow");
-    if (flow != "meanflow" && flow != "rf_velocity") throw std::runtime_error("irodori-tts.flow is " + flow + "; only meanflow and rf_velocity are supported");
+    if (flow != "meanflow" && flow != "rf_velocity" && flow != "pdd") {
+        throw std::runtime_error("irodori-tts.flow is " + flow + "; only meanflow, rf_velocity and pdd are supported");
+    }
     meanflow_ = flow == "meanflow";
+    if (flow == "pdd") {
+        pdd_steps_ = (int64_t) m_.u64("irodori-tts.pdd.steps");
+        if (pdd_steps_ < 1 || 128 % pdd_steps_ != 0) throw std::runtime_error("irodori-tts.pdd.steps does not divide the 128 intervals of the PDD grid");
+    }
     dim_ = (int64_t) m_.u64("irodori-tts.dit.dim");
     heads_ = (int64_t) m_.u64("irodori-tts.dit.num_heads");
     layers_ = (int64_t) m_.u64("irodori-tts.dit.num_layers");
@@ -159,8 +165,9 @@ Dit::Prepared Dit::prepare(const Conditions & c) const {
 }
 
 std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, float t, float delta, const Prepared & p,
-                                 const std::vector<Branch> & branches, const SpeakerScale & scale, const Block & block) {
+                                 const std::vector<Branch> & branches, const SpeakerScale & scale, const Block & block, int head) {
     if ((int64_t) x_in.size() != s * latent_dim_) throw std::logic_error("the latent is not [frames, latent_dim]");
+    if (head < 0 || head >= std::max<int64_t>(1, pdd_steps_)) throw std::logic_error("the DiT has no such velocity head");
     const std::vector<Modulation> & mods = modulation(t, delta);
     const int64_t head_dim = dim_ / heads_, half = heads_ / 2, nb = (int64_t) branches.size(), rows_all = nb * s;
     const float attention_scale = 1.0f / std::sqrt((float) head_dim);
@@ -271,7 +278,14 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         rms_norm(xr, 1, dim_, eps_);
         for (int64_t c = 0; c < dim_; c++) xr[c] *= out_norm[c];
     });
-    return linears_.apply("dit.out_proj.weight", x, rows_all);
+    std::vector<float> out = linears_.apply("dit.out_proj.weight", x, rows_all);
+    if (pdd_steps_ <= 1) return out;
+    // PDD: the output is [rows, steps, latent_dim]; keep this step's head, as out.reshape(B, T, STEPS, D)[:, :, i].
+    std::vector<float> v((size_t) (rows_all * latent_dim_));
+    for (int64_t r = 0; r < rows_all; r++) {
+        std::copy_n(&out[(size_t) ((r * pdd_steps_ + head) * latent_dim_)], latent_dim_, &v[(size_t) (r * latent_dim_)]);
+    }
+    return v;
 }
 
 }  // namespace irodori

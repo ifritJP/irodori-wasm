@@ -43,14 +43,20 @@ struct SpeakerScale {
 };
 
 /**
- * Irodori-TTS v5's DiT, of v5-Small (rectified flow) or v5-Small-MF (MeanFlow, which also takes the step's interval):
- * the velocity of the latent at time t for each branch of a step's batch, which share every matrix product.
+ * Irodori-TTS v5's DiT, of v5-Small (rectified flow), v5-Small-MF (MeanFlow, which also takes the step's interval) or
+ * a PDD distillation of v5-Small (flow "pdd", whose output layer holds one velocity head per sampling step): the velocity
+ * of the latent at time t for each branch of a step's batch, which share every matrix product.
  */
 class Dit {
 public:
     Dit(const Gguf & model, const Kernels & kernels);
 
     bool meanflow() const { return meanflow_; }
+    /** Whether the model is a PDD distillation, which takes exactly pdd_steps() steps, one head each. */
+    bool pdd() const { return pdd_steps_ > 0; }
+    int pdd_steps() const { return (int) pdd_steps_; }
+    /** Whether the guidance was folded into the training, so that every step is one conditional forward pass. */
+    bool guidance_free() const { return meanflow_ || pdd(); }
 
     /** A sentence's keys and values of each condition in every block, which no step changes. */
     struct Prepared {
@@ -68,10 +74,11 @@ public:
 
     /**
      * The velocity [branches * S, 32] of x[S, 32] for each of `branches`, with the speaker's keys and values, or the
-     * noise's in their place, scaled by `scale`. `delta` is a MeanFlow step's interval.
+     * noise's in their place, scaled by `scale`. `delta` is a MeanFlow step's interval; `head` is a PDD step's head.
      */
     std::vector<float> velocity(const std::vector<float> & x, int64_t frames, float t, float delta, const Prepared & p,
-                                const std::vector<Branch> & branches, const SpeakerScale & scale = {}, const Block & block = nullptr);
+                                const std::vector<Branch> & branches, const SpeakerScale & scale = {}, const Block & block = nullptr,
+                                int head = 0);
 
     /** The time condition, [3 * dim], for checks. */
     std::vector<float> condition(float t, float delta) const;
@@ -89,6 +96,7 @@ private:
     const Gguf & m_;
     const Kernels & k_;
     bool meanflow_;
+    int64_t pdd_steps_ = 0;
     int64_t dim_, heads_, layers_, timestep_dim_, latent_dim_;
     float eps_, theta_;
     Linears linears_;

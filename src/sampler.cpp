@@ -43,7 +43,7 @@ double shortest_decimal(float v) {
 
 Sampler::Sampler(Dit & dit, const Gguf & m) : dit_(dit) {
     default_steps_ = (int) m.u64("irodori-tts.sampler.default_steps");
-    if (dit.meanflow()) return;
+    if (dit.guidance_free()) return;
     const std::string p = "irodori-tts.sampler.";
     auto f32 = [&](const std::string & key) { return (float) m.f64(key); };
     guidance_.text = f32(p + "cfg_text");
@@ -167,6 +167,18 @@ Guidance Sampler::check(const Guidance & g, int steps, Present present) const {
 
 std::vector<float> Sampler::schedule(int steps, float sway) const {
     if (dit_.meanflow()) return linspace(1.0f, 0.0f, (int64_t) steps + 1);
+    if (dit_.pdd()) {
+        // The PDD model card's pdd_schedule(): cos(k * pi / 256) for k = 0..128 in float64 with its ends set to 1 and 0,
+        // rounded to float32, every (128 / steps)th of them.
+        if (steps != dit_.pdd_steps()) throw std::logic_error("a PDD model takes exactly its own number of steps");
+        std::vector<float> t;
+        const int stride = 128 / steps;
+        for (int k = 0; k <= 128; k += stride) {
+            const double v = k == 0 ? 1.0 : k == 128 ? 0.0 : std::cos((double) k * 3.141592653589793 / 256.0);
+            t.push_back((float) v);
+        }
+        return t;
+    }
     // Sway Sampling (F5-TTS) as the runtime bends the linear schedule, in float32; RF then starts just short of pure noise.
     std::vector<float> t = linspace(0.0f, 1.0f, (int64_t) steps + 1);
     // Python's 0.5 * math.pi, which torch rounds to float32 to multiply a float32 tensor.
@@ -192,7 +204,7 @@ float Sampler::tag_coefficient(const Guidance & g, float t) {
 std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, bool tags, std::vector<float> * scales) const {
     std::vector<Branch> out(1);
     if (scales) scales->clear();
-    if (dit_.meanflow()) return out;
+    if (dit_.guidance_free()) return out;
     enum class Condition { Text, Speaker, Caption, Style, Tag };
     struct Guide {
         Condition condition;
@@ -254,7 +266,7 @@ std::vector<float> Sampler::velocity(const Dit::Prepared & p, const std::vector<
     const float t = times[(size_t) step], t_next = times[(size_t) step + 1];
     std::vector<float> scales;
     const std::vector<Branch> b = branches(step, t, g, tags, &scales);
-    std::vector<float> v = dit_.velocity(x, frames, t, t - t_next, p, b, speaker_scale(g, times, step));
+    std::vector<float> v = dit_.velocity(x, frames, t, t - t_next, p, b, speaker_scale(g, times, step), nullptr, dit_.pdd() ? step : 0);
     if (out) *out = v;
     const size_t n = x.size();
     if (b.size() > 1) {
