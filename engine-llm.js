@@ -40,7 +40,7 @@
   const DEFAULT_SAMPLING = { temp: 0.2, topK: 50, topP: 0.95, repeatPenalty: 1.1, seed: 1 };
   const threads = Math.max(1, Math.min(12, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
 
-  // state: unavailable | init | no_model | loading | ready | busy | error
+  // state: unavailable | init | no_model | standby | loading | ready | busy | error
   let state = "init";
   let info = "";
   let worker = null;
@@ -50,11 +50,43 @@
   let running = null; // 実行中の要求
   let log = () => {};
   let onChange = () => {};
+  let beforeRun = null; // 省メモリモード時の排他切替フック async () => void
+  let shouldYield = null; // 省メモリモード時に TTS 待機中なら次アイテム開始を譲る () => boolean
+  const idleWaiters = [];
+  const SUPPORTS_WEBGPU_JSPI =
+    typeof navigator !== "undefined" &&
+    !!navigator.gpu &&
+    typeof WebAssembly !== "undefined" &&
+    typeof WebAssembly.Suspending === "function";
+  let gpuWasmAvailable = false;
+  let useWebGpu = false; // 実験的機能のため既定 OFF
+  let gpuFailed = false;
+  let activeBackend = "cpu";
+
+  function notifyIdle() {
+    if (running || state === "loading" || state === "busy") return;
+    while (idleWaiters.length) idleWaiters.shift()();
+  }
+
+  function waitIdle() {
+    if (!running && state !== "loading" && state !== "busy") return Promise.resolve();
+    return new Promise((resolve) => idleWaiters.push(resolve));
+  }
+
+  function rejectQueued(code, message) {
+    for (const q of [highQueue, lowQueue]) {
+      while (q.length) {
+        const item = q.shift();
+        if (!item.cancelled) item.cb.error(code, message);
+      }
+    }
+  }
 
   function setState(s, detail) {
     state = s;
     if (detail !== undefined) info = detail;
     onChange();
+    if (s !== "loading" && s !== "busy") notifyIdle();
   }
 
   function call(msg, expect, onToken, onPrefill) {
@@ -96,18 +128,50 @@
       setState("no_model", "");
       return;
     }
-    setState("loading", `${M.label} / ${threads} スレッド`);
+    setState("loading", `${M.label} / ${activeBackend === "webgpu" ? "WebGPU" : `${threads} スレッド`}`);
     try {
-      await call(
+      const res = await call(
         { type: "load_opfs", url: C.modelFetchUrl(M), opfsKey: M.opfsKey, knownBytes: M.knownBytes, threads, nCtx: N_CTX },
         ["loaded"]
       );
-      setState("ready", `${M.label} / ${threads} スレッド / n_ctx ${N_CTX}`);
+      const bk = (res && res.backend) || activeBackend;
+      setState("ready", `${M.label} / ${bk === "webgpu" ? "WebGPU" : `CPU ${threads} スレッド`} / n_ctx ${N_CTX}`);
       pump();
     } catch (e) {
+      if (activeBackend === "webgpu" && !/中断/.test(e.message)) {
+        log("[LLM][WARN] WebGPU 版のロードに失敗したため CPU 版へフォールバックします: " + e.message);
+        gpuFailed = true;
+        try { worker.terminate(); } catch {}
+        worker = null;
+        await spawnWorker();
+        await load(false);
+        return;
+      }
       log("[LLM][ERROR] " + e.message);
-      setState(/中断/.test(e.message) ? "no_model" : "error", e.message);
+      const nextState = /中断/.test(e.message) ? "no_model" : "error";
+      setState(nextState, e.message);
+      rejectQueued("llm_" + nextState, e.message);
     }
+  }
+
+  // Worker ごと破棄して WASM リニアメモリと WebGPU VRAM を OS/GPU へ返し、OPFS キャッシュがあれば standby にする
+  async function unload(reason = "省メモリのため") {
+    if (!worker || running || state === "loading" || state === "busy") return false;
+    if (state !== "ready" && state !== "error") return false;
+    try {
+      worker.terminate();
+    } catch {}
+    if (current) {
+      const c = current;
+      current = null;
+      c.reject(new Error(`${reason} LLM Worker を終了しました`));
+    }
+    worker = null;
+    await spawnWorker();
+    const isCached = await cached();
+    setState(isCached ? "standby" : "no_model", isCached ? `${M.label} / メモリ解放済み・待機中` : "");
+    log(`[LLM] ${reason} メモリ/VRAM を解放しました: ${M.label}`);
+    return true;
   }
 
   function abortDownload() {
@@ -115,7 +179,9 @@
   }
 
   async function spawnWorker() {
-    worker = await C.createWorker("lfm_web.js", "llm-worker.js");
+    const wantGpu = useWebGpu && SUPPORTS_WEBGPU_JSPI && gpuWasmAvailable && !gpuFailed;
+    activeBackend = wantGpu ? "webgpu" : "cpu";
+    worker = await C.createWorker(wantGpu ? "lfm_web_gpu.js" : "lfm_web.js", "llm-worker.js");
     worker.onmessage = onMessage;
     worker.onerror = (e) => setState("error", "LLM Worker エラー: " + (e.message || e));
     await new Promise((r) => {
@@ -127,6 +193,26 @@
       };
       worker.addEventListener("message", f);
     });
+  }
+
+  async function setUseWebGpu(enabled) {
+    const next = !!enabled;
+    useWebGpu = next;
+    if (next) gpuFailed = false;
+    const wantBackend = useWebGpu && SUPPORTS_WEBGPU_JSPI && gpuWasmAvailable && !gpuFailed ? "webgpu" : "cpu";
+    if (!worker || running || state === "loading" || state === "busy" || state === "unavailable" || state === "init") return;
+    if (activeBackend === wantBackend) return;
+    const wasReady = state === "ready";
+    try { worker.terminate(); } catch {}
+    if (current) {
+      const c = current;
+      current = null;
+      c.reject(new Error("WebGPU 設定切替のため LLM Worker を再起動しました"));
+    }
+    worker = null;
+    await spawnWorker();
+    log(`[LLM] バックエンドを ${activeBackend === "webgpu" ? "WebGPU" : "CPU"} に切り替えました`);
+    if (wasReady) await load(false);
   }
 
   async function deleteModel() {
@@ -153,6 +239,7 @@
     if (!next) throw new Error(`未知の LLM: ${id}`);
     if (next === M) return;
     if (state === "loading" || state === "busy" || running) throw new Error("LLM の読み込み中・生成中は切り替えられません");
+    const wasStandby = state === "standby";
     M = next;
     try {
       localStorage.setItem(MODEL_STORE_KEY, M.id);
@@ -162,11 +249,21 @@
     try {
       worker.terminate();
     } catch {}
+    if (current) {
+      const c = current;
+      current = null;
+      c.reject(new Error("LLM モデル切替のため Worker を終了しました"));
+    }
     worker = null;
     setState("init", `${M.label} に切り替え中...`);
     try {
       await spawnWorker();
-      await load(false);
+      if (wasStandby) {
+        if (await cached()) setState("standby", `${M.label} / 省メモリ待機中`);
+        else setState("no_model", "");
+      } else {
+        await load(false);
+      }
     } catch (e) {
       log("[LLM][ERROR] モデル切り替え失敗: " + e.message);
       setState("error", e.message);
@@ -372,9 +469,45 @@
   }
 
   async function pump() {
-    if (running || state !== "ready") return;
+    if (running || (state !== "ready" && state !== "standby")) return;
+    if (!highQueue.length && !lowQueue.length) {
+      notifyIdle();
+      return;
+    }
+    if (shouldYield && shouldYield()) {
+      notifyIdle();
+      return;
+    }
+    if (beforeRun) {
+      running = { preparing: true, req: {} };
+      try {
+        await beforeRun();
+      } finally {
+        running = null;
+      }
+    }
+    if (state === "standby") {
+      running = { preparing: true, req: {} };
+      try {
+        await load(false);
+      } finally {
+        running = null;
+      }
+    }
+    if (state !== "ready") {
+      notifyIdle();
+      return;
+    }
+    if (!highQueue.length && !lowQueue.length) {
+      notifyIdle();
+      return;
+    }
+    if (state !== "ready") return;
     const item = dequeue();
-    if (!item) return;
+    if (!item) {
+      notifyIdle();
+      return;
+    }
     running = item;
     const { kind, req, prompt, sampling, maxTokens, priority, split, cb } = item;
     setState("busy");
@@ -428,21 +561,37 @@
     } finally {
       running = null;
       setState("ready");
-      pump();
+      if (!(shouldYield && shouldYield())) pump();
     }
   }
 
   async function init(opts) {
     log = opts.log;
     onChange = opts.onChange;
+    beforeRun = typeof opts.beforeRun === "function" ? opts.beforeRun : null;
+    shouldYield = typeof opts.shouldYield === "function" ? opts.shouldYield : null;
+    if (typeof opts.useWebGpu === "boolean") useWebGpu = opts.useWebGpu;
     try {
       const head = await fetch(C.BASE_URL + "wasm/lfm_web.wasm", { method: "HEAD" });
       if (!head.ok) {
         setState("unavailable", "lfm_web.wasm が配信されていません（Docker ビルドの out/dist を使ってください）");
         return;
       }
+      if (SUPPORTS_WEBGPU_JSPI) {
+        try {
+          const ghead = await fetch(C.BASE_URL + "wasm/lfm_web_gpu.wasm", { method: "HEAD" });
+          gpuWasmAvailable = !!(ghead && ghead.ok);
+        } catch {
+          gpuWasmAvailable = false;
+        }
+      }
       await spawnWorker();
-      await load(!!opts.autoload);
+      if (opts.skipAutoload) {
+        if (await cached()) setState("standby", `${M.label} / 省メモリ待機中`);
+        else setState("no_model", "");
+      } else {
+        await load(!!opts.autoload);
+      }
     } catch (e) {
       setState("error", e.message);
     }
@@ -451,6 +600,10 @@
   window.IrodoriEngineLLM = {
     init,
     load,
+    unload,
+    waitIdle,
+    cached,
+    resumePump: () => pump(),
     deleteModel,
     abortDownload,
     podcast,
@@ -470,6 +623,10 @@
     },
     models: MODELS,
     selectModel,
+    setUseWebGpu,
+    get backend() {
+      return activeBackend;
+    },
     wrapUser,
   };
 })();

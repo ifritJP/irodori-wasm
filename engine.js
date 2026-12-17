@@ -4,9 +4,14 @@
 //   送信: { channel: "irodori-engine", type: "status" | "result" | "script_sentence" | "script_done" | "llm_line" | "llm_done" | "voice_result" | "voice_made" | "error", clientId?, ... }
 
 (function () {
-  const API_VERSION = 5; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
+  const API_VERSION = 7; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
   //                         4: LLM の選択（status の llmModelId / llmModel）と llm_generate の user（テンプレートはエンジンが付ける）
   //                         5: set_model の modelId に "pdd2"（v5-Small-PDD 2step）を追加
+  //                         6: 省メモリモード（lowMemoryMode / standby 状態 / set_config / ?lowmem=1）を追加
+  //                         7: WebGPU codec オプション（useWebGpu / set_config.useWebGpu / ?webgpu=1|0）を追加
+  const LOW_MEM_STORE_KEY = "irodori.lowMemoryMode";
+  const WEBGPU_STORE_KEY = "irodori.useWebGpu";
+  const LLM_WEBGPU_STORE_KEY = "irodori.llmUseWebGpu";
   const C = window.IrodoriCommon;
   const LLM = window.IrodoriEngineLLM;
   const $ = (id) => document.getElementById(id);
@@ -16,8 +21,12 @@
   const detailEl = $("detail");
   const modelSelectEl = $("model-select");
   const btnLoad = $("btn-load");
+  const btnUnload = $("btn-unload");
   const btnAbort = $("btn-abort");
   const btnDelete = $("btn-delete");
+  const lowMemToggleEl = $("low-mem-toggle");
+  const webGpuToggleEl = $("webgpu-toggle");
+  const llmWebGpuToggleEl = $("llm-webgpu-toggle");
   const progressWrap = $("progress-wrap");
   const progressEl = $("progress");
   const progressText = $("progress-text");
@@ -25,7 +34,67 @@
   const lastTextEl = $("last-text");
   const logEl = $("log");
 
-  // state: init | no_coi | no_model | loading | ready | error
+  // 省メモリモード（既定 OFF）。URL ?lowmem=1|0 があればそちらを優先、無ければ localStorage を参照
+  let lowMemoryMode = (() => {
+    const q = params.get("lowmem");
+    if (q === "1" || q === "true") return true;
+    if (q === "0" || q === "false") return false;
+    try {
+      return localStorage.getItem(LOW_MEM_STORE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })();
+  if (lowMemToggleEl) lowMemToggleEl.checked = lowMemoryMode;
+
+  // WebGPU codec 使用オプション（既定 ON）。URL ?webgpu=1|0 があればそちらを優先、無ければ localStorage を参照
+  let useWebGpu = (() => {
+    const q = params.get("webgpu");
+    if (q === "1" || q === "true") return true;
+    if (q === "0" || q === "false") return false;
+    try {
+      const v = localStorage.getItem(WEBGPU_STORE_KEY);
+      return v === null ? true : v !== "0";
+    } catch {
+      return true;
+    }
+  })();
+  if (webGpuToggleEl) {
+    if (typeof navigator === "undefined" || !navigator.gpu) {
+      webGpuToggleEl.checked = false;
+      webGpuToggleEl.disabled = true;
+    } else {
+      webGpuToggleEl.checked = useWebGpu;
+    }
+  }
+
+  // LLM WebGPU（実験的・既定 OFF）。URL ?llm_webgpu=1|0 または localStorage を参照
+  let llmUseWebGpu = (() => {
+    const q = params.get("llm_webgpu");
+    if (q === "1" || q === "true") return true;
+    if (q === "0" || q === "false") return false;
+    try {
+      return localStorage.getItem(LLM_WEBGPU_STORE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })();
+  if (llmWebGpuToggleEl) {
+    const canLlmGpu =
+      typeof navigator !== "undefined" &&
+      !!navigator.gpu &&
+      typeof WebAssembly !== "undefined" &&
+      typeof WebAssembly.Suspending === "function";
+    if (!canLlmGpu) {
+      llmWebGpuToggleEl.checked = false;
+      llmWebGpuToggleEl.disabled = true;
+      llmUseWebGpu = false;
+    } else {
+      llmWebGpuToggleEl.checked = llmUseWebGpu;
+    }
+  }
+
+  // state: init | no_coi | no_model | standby | loading | ready | error
   let state = "init";
   let info = "";
   let worker = null;
@@ -35,6 +104,19 @@
   let processing = false;
   let doneCount = 0;
   const threads = Math.max(1, Math.min(12, navigator.hardwareConcurrency || 4));
+  let switchChain = Promise.resolve();
+  let ttsWanted = false;
+  const ttsIdleWaiters = [];
+
+  function notifyTtsIdle() {
+    if (processing || state === "loading") return;
+    while (ttsIdleWaiters.length) ttsIdleWaiters.shift()();
+  }
+
+  function waitTtsIdle() {
+    if (!processing && state !== "loading") return Promise.resolve();
+    return new Promise((resolve) => ttsIdleWaiters.push(resolve));
+  }
 
   function log(msg) {
     const ts = new Date().toLocaleTimeString("ja-JP", { hour12: false });
@@ -66,6 +148,8 @@
       model: spec().label,
       queued: queue.length,
       threads,
+      lowMemoryMode,
+      useWebGpu,
       llmState: LLM.state,
       llmInfo: LLM.info,
       llmModelId: LLM.model.id,
@@ -81,20 +165,23 @@
       init: "初期化中...",
       no_coi: "利用不可（crossOriginIsolated になりません）",
       no_model: "モデル未取得（「モデルを読み込む」を押してください）",
+      standby: "待機中（省メモリ・要求時に自動読込）",
       loading: "モデル読み込み中...",
       ready: "準備完了（合成要求を待機中）",
       error: "エラー",
     };
     stateEl.textContent = labels[s] || s;
-    stateEl.className = s === "ready" ? "ready" : s === "error" || s === "no_coi" ? "err" : s === "init" ? "" : "busy";
+    stateEl.className = s === "ready" ? "ready" : s === "error" || s === "no_coi" ? "err" : s === "init" || s === "standby" ? "" : "busy";
     detailEl.textContent = info || "";
-    btnLoad.disabled = !(s === "no_model" || s === "error" || s === "ready");
+    btnLoad.disabled = !(s === "no_model" || s === "standby" || s === "error" || s === "ready");
     btnLoad.textContent = s === "ready" ? "モデルを読み直す" : "モデルを読み込む";
-    if (btnDelete) btnDelete.disabled = !(s === "ready" || s === "error");
+    if (btnUnload) btnUnload.disabled = !(s === "ready" || s === "error") || processing;
+    if (btnDelete) btnDelete.disabled = !(s === "ready" || s === "standby" || s === "error");
     modelSelectEl.disabled = s === "loading";
     send(statusMsg());
     if (s === "ready") pump();
     if (s === "no_model" || s === "no_coi" || s === "error") rejectQueued(s);
+    if (s !== "loading") notifyTtsIdle();
   }
 
   function updateStats() {
@@ -140,8 +227,9 @@
   }
 
   async function checkCached() {
-    const st = await callWorker({ type: "check_opfs", opfsKey: spec().opfsKey }, ["opfs_status"]);
-    return !!st.cached;
+    const s = spec();
+    const st = await callWorker({ type: "check_opfs", opfsKey: s.opfsKey }, ["opfs_status"]);
+    return !!(st.cached && (!s.knownBytes || st.size === s.knownBytes));
   }
 
   // allowDownload: OPFS に無ければ取得（約 1.65 GB）も行う。ユーザー操作か ?autoload=1 の時のみ true。
@@ -175,6 +263,7 @@
           localVoiceFile: null,
           precision: "int8",
           threads,
+          useWebGpu,
         },
         ["ready", "download_aborted"]
       );
@@ -203,6 +292,150 @@
       log("[Worker Error] " + (e.message || e));
       setState("error", "Worker エラー: " + (e.message || e));
     };
+  }
+
+  // TTS Worker を破棄して 3.6 GB リニアメモリと WebGPU VRAM を解放し、OPFS にあれば standby にする
+  async function unloadTts(reason = "省メモリのため") {
+    if (!worker || processing || state === "loading") return false;
+    if (!workerDirty && state !== "ready" && state !== "error") return false;
+    try {
+      worker.terminate();
+    } catch {}
+    if (current) {
+      const c = current;
+      current = null;
+      c.reject(new Error(`${reason} TTS Worker を終了しました`));
+    }
+    await startWorker();
+    const cached = await checkCached();
+    setState(cached ? "standby" : "no_model", cached ? `${spec().label} / メモリ解放済み・待機中` : "");
+    log(`${reason} TTS のメモリ/VRAM を解放しました (${spec().label})`);
+    return true;
+  }
+
+  // 省メモリモードの排他調停: 同時に片方の Worker だけがメモリに展開されるように切替を直列化する
+  function ensureExclusive(target) {
+    switchChain = switchChain
+      .then(async () => {
+        if (!lowMemoryMode) return;
+        if (target === "tts") {
+          ttsWanted = true;
+          try {
+            await LLM.waitIdle();
+            if (LLM.state === "ready") {
+              log("省メモリ: TTS 実行のため LLM をアンロードします");
+              await LLM.unload();
+            }
+            if (state === "standby") {
+              log("省メモリ: TTS モデルを OPFS から読み込みます");
+              await loadModel(false);
+            }
+          } finally {
+            ttsWanted = false;
+          }
+        } else if (target === "llm") {
+          await waitTtsIdle();
+          if (state === "ready" || workerDirty) {
+            log("省メモリ: LLM 実行のため TTS をアンロードします");
+            await unloadTts();
+          }
+          if (LLM.state === "standby") {
+            log("省メモリ: LLM モデルを OPFS から読み込みます");
+            await LLM.load(false);
+          }
+        }
+      })
+      .catch((e) => {
+        log("[ERROR] 省メモリ切替失敗: " + (e && e.message ? e.message : e));
+      });
+    return switchChain;
+  }
+
+  async function setLowMemoryMode(enabled) {
+    const next = !!enabled;
+    const changed = lowMemoryMode !== next;
+    lowMemoryMode = next;
+    if (lowMemToggleEl) lowMemToggleEl.checked = lowMemoryMode;
+
+  // WebGPU codec 使用オプション（既定 ON）。URL ?webgpu=1|0 があればそちらを優先、無ければ localStorage を参照
+  let useWebGpu = (() => {
+    const q = params.get("webgpu");
+    if (q === "1" || q === "true") return true;
+    if (q === "0" || q === "false") return false;
+    try {
+      const v = localStorage.getItem(WEBGPU_STORE_KEY);
+      return v === null ? true : v !== "0";
+    } catch {
+      return true;
+    }
+  })();
+  if (webGpuToggleEl) {
+    if (typeof navigator === "undefined" || !navigator.gpu) {
+      webGpuToggleEl.checked = false;
+      webGpuToggleEl.disabled = true;
+    } else {
+      webGpuToggleEl.checked = useWebGpu;
+    }
+  }
+
+  // LLM WebGPU（実験的・既定 OFF）。URL ?llm_webgpu=1|0 または localStorage を参照
+  let llmUseWebGpu = (() => {
+    const q = params.get("llm_webgpu");
+    if (q === "1" || q === "true") return true;
+    if (q === "0" || q === "false") return false;
+    try {
+      return localStorage.getItem(LLM_WEBGPU_STORE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })();
+  if (llmWebGpuToggleEl) {
+    const canLlmGpu =
+      typeof navigator !== "undefined" &&
+      !!navigator.gpu &&
+      typeof WebAssembly !== "undefined" &&
+      typeof WebAssembly.Suspending === "function";
+    if (!canLlmGpu) {
+      llmWebGpuToggleEl.checked = false;
+      llmWebGpuToggleEl.disabled = true;
+      llmUseWebGpu = false;
+    } else {
+      llmWebGpuToggleEl.checked = llmUseWebGpu;
+    }
+  }
+    try {
+      localStorage.setItem(LOW_MEM_STORE_KEY, lowMemoryMode ? "1" : "0");
+    } catch {}
+    if (changed) log(`省メモリモードを ${lowMemoryMode ? "ON" : "OFF"} にしました`);
+    send(statusMsg());
+    if (!changed) return;
+    if (lowMemoryMode) {
+      // ON 切替時: 両方ロード済みならアイドル中の LLM を優先的にアンロードして即メモリ解放
+      if (LLM.state === "ready") {
+        await LLM.unload().catch((e) => log("[LLM][ERROR] " + e.message));
+      }
+    } else {
+      // OFF 切替時: standby のモデルを通常通り自動ロードして常駐に戻す
+      if (state === "standby") loadModel(false);
+      if (LLM.state === "standby") LLM.load(false);
+    }
+  }
+
+  async function setUseWebGpu(enabled) {
+    const next = !!enabled;
+    const changed = useWebGpu !== next;
+    useWebGpu = next;
+    if (webGpuToggleEl && !webGpuToggleEl.disabled) webGpuToggleEl.checked = useWebGpu;
+    try {
+      localStorage.setItem(WEBGPU_STORE_KEY, useWebGpu ? "1" : "0");
+    } catch {}
+    if (changed) log(`WebGPU codec オプションを ${useWebGpu ? "ON" : "OFF"} にしました`);
+    if (worker && state === "ready" && !processing && !current) {
+      await callWorker({ type: "set_webgpu", useWebGpu }, ["webgpu_updated"]).catch((e) =>
+        log("[WebGPU][WARN] 動的切替失敗: " + e.message)
+      );
+    }
+    send(statusMsg());
   }
 
   // wasm が abort（主にメモリ不足）すると、その Worker は以後応答しなくなる。
@@ -398,6 +631,8 @@
     } finally {
       processing = false;
       lastTextEl.textContent = "";
+      notifyTtsIdle();
+      if (lowMemoryMode && LLM.queued > 0) LLM.resumePump();
     }
   }
 
@@ -406,6 +641,7 @@
     init: "初期化中...",
     unavailable: "利用不可",
     no_model: "未取得（「要約用 LLM を読み込む」を押してください）",
+    standby: "待機中（省メモリ・要求時に自動読込）",
     loading: "読み込み中...",
     ready: "準備完了",
     busy: "生成中...",
@@ -426,20 +662,85 @@
     const st = LLM.state;
     const el = $("llm-state");
     el.textContent = LLM_LABELS[st] || st;
-    el.className = st === "ready" ? "ready" : st === "error" || st === "unavailable" ? "err" : st === "init" ? "" : "busy";
+    el.className = st === "ready" ? "ready" : st === "error" || st === "unavailable" ? "err" : st === "init" || st === "standby" ? "" : "busy";
     $("llm-detail").textContent = LLM.info || "";
-    $("btn-llm-load").disabled = !["no_model", "error"].includes(st);
-    $("llm-model-select").disabled = !["no_model", "ready", "error", "unavailable"].includes(st);
+    $("btn-llm-load").disabled = !["no_model", "standby", "error"].includes(st);
+    $("llm-model-select").disabled = !["no_model", "standby", "ready", "error", "unavailable"].includes(st);
     $("llm-model-select").value = LLM.model.id;
     renderLlmNote();
     const btnLlmDel = $("btn-llm-delete");
-    if (btnLlmDel) btnLlmDel.disabled = !["ready", "error"].includes(st);
+    if (btnLlmDel) btnLlmDel.disabled = !["ready", "standby", "error"].includes(st);
+    const btnLlmUnload = $("btn-llm-unload");
+    if (btnLlmUnload) btnLlmUnload.disabled = !["ready", "error"].includes(st);
+    const btnLlmTestRun = $("btn-llm-test-run");
+    if (btnLlmTestRun) btnLlmTestRun.disabled = llmTestRunning || !["ready", "standby"].includes(st);
+    const btnLlmTestStop = $("btn-llm-test-stop");
+    if (btnLlmTestStop) btnLlmTestStop.disabled = !llmTestRunning;
     if (st !== "loading") {
       pw.style.display = "none";
       $("btn-llm-abort").disabled = true;
     }
     send(statusMsg());
   }
+  // エンジンページ内での LLM 動作確認テスト UI
+  let llmTestRunning = false;
+  let llmTestSeq = 0;
+  {
+    const inp = $("llm-test-input");
+    const btnRun = $("btn-llm-test-run");
+    const btnStop = $("btn-llm-test-stop");
+    const statusOut = $("llm-test-status");
+    const outEl = $("llm-test-output");
+    if (inp && btnRun && btnStop && statusOut && outEl) {
+      const setTestBusy = (busy) => {
+        llmTestRunning = busy;
+        btnRun.disabled = busy || !["ready", "standby"].includes(LLM.state);
+        btnStop.disabled = !busy;
+      };
+      btnRun.addEventListener("click", () => {
+        const user = inp.value.trim();
+        if (!user || llmTestRunning) return;
+        const jobId = `engine-ui-test-${++llmTestSeq}`;
+        setTestBusy(true);
+        statusOut.textContent = "実行中...";
+        outEl.style.display = "block";
+        outEl.textContent = "";
+        const t0 = performance.now();
+        LLM.generate(
+          { id: jobId, jobId, clientId: "__engine_ui__", user, maxTokens: 512, priority: "high", split: "line" },
+          {
+            prefill: (done, total, reused) => {
+              const pct = Math.round((done / Math.max(1, total)) * 100);
+              statusOut.textContent = `prefill ${done}/${total} tok (${pct}%${reused ? `, 再利用 ${reused}` : ""})`;
+            },
+            line: (_idx, text) => {
+              outEl.textContent += (outEl.textContent ? "\n" : "") + text;
+              outEl.scrollTop = outEl.scrollHeight;
+            },
+            done: (fullText, stats) => {
+              setTestBusy(false);
+              outEl.textContent = fullText.trim();
+              const wall = (performance.now() - t0) / 1000;
+              const pps = stats && stats.prompt_s > 0 ? (stats.n_prompt / stats.prompt_s).toFixed(1) : "-";
+              const tps = stats && stats.gen_s > 0 ? (stats.n_gen / stats.gen_s).toFixed(1) : "-";
+              statusOut.textContent = `完了 (${wall.toFixed(1)} 秒 / prefill ${stats.n_prompt} tok ${pps} tok/s / 生成 ${stats.n_gen} tok ${tps} tok/s)`;
+            },
+            error: (_code, message) => {
+              setTestBusy(false);
+              statusOut.textContent = `エラー: ${message}`;
+            },
+          }
+        );
+      });
+      btnStop.addEventListener("click", () => {
+        if (!llmTestRunning) return;
+        LLM.cancel(`engine-ui-test-${llmTestSeq}`, "__engine_ui__");
+        setTestBusy(false);
+        statusOut.textContent = "停止しました";
+      });
+    }
+  }
+
   // LLM の選択肢とライセンス表示
   function renderLlmNote() {
     const M = LLM.model;
@@ -469,12 +770,23 @@
       });
     });
   }
-  $("btn-llm-load").addEventListener("click", () => {
+  $("btn-llm-load").addEventListener("click", async () => {
     const M = LLM.model;
-    if (!window.confirm(`要約用 LLM（${M.label}）を読み込みます。\n未取得の場合は約 ${M.sizeGb} GB をダウンロードしてブラウザ内 (OPFS) に保存します。続行しますか？`)) return;
+    if (LLM.state !== "standby") {
+      if (!window.confirm(`要約用 LLM（${M.label}）を読み込みます。\n未取得の場合は約 ${M.sizeGb} GB をダウンロードしてブラウザ内 (OPFS) に保存します。続行しますか？`)) return;
+    }
+    if (lowMemoryMode && (state === "ready" || workerDirty)) {
+      await waitTtsIdle();
+      await unloadTts();
+    }
     LLM.load(true);
   });
   $("btn-llm-abort").addEventListener("click", () => LLM.abortDownload());
+  if ($("btn-llm-unload")) {
+    $("btn-llm-unload").addEventListener("click", () => {
+      LLM.unload("手動操作により").catch((e) => log("[LLM][ERROR] メモリ/VRAM 解放失敗: " + e.message));
+    });
+  }
   const btnLlmDelete = $("btn-llm-delete");
   if (btnLlmDelete) {
     btnLlmDelete.addEventListener("click", () => {
@@ -515,7 +827,13 @@
         steps: m.steps || 0,
       });
       updateStats();
-      pump();
+      if (lowMemoryMode && (state === "standby" || LLM.state === "ready" || LLM.state === "busy" || LLM.state === "loading")) {
+        ensureExclusive("tts").then(() => pump());
+      } else if (state === "standby") {
+        loadModel(false).then(() => pump());
+      } else {
+        pump();
+      }
     } else if (m.type === "podcast") {
       // ページ本文を LLM で要約し、ポッドキャスト風の原稿を 1 文ずつ返す（音声合成は呼び出し側が synthesize で行う）
       const text = String(m.text || "").trim();
@@ -598,7 +916,25 @@
       }
       queue.push({ kind: "make_voice", id: m.id, clientId, wav, normalizeLufs: m.normalizeLufs });
       updateStats();
-      pump();
+      if (lowMemoryMode && (state === "standby" || LLM.state === "ready" || LLM.state === "busy" || LLM.state === "loading")) {
+        ensureExclusive("tts").then(() => pump());
+      } else if (state === "standby") {
+        loadModel(false).then(() => pump());
+      } else {
+        pump();
+      }
+    } else if (m.type === "set_config") {
+      const hasLowMem = typeof m.lowMemoryMode === "boolean";
+      const hasWebGpu = typeof m.useWebGpu === "boolean";
+      if (!hasLowMem && !hasWebGpu) {
+        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "lowMemoryMode または useWebGpu を boolean で指定してください" }, clientId));
+        return;
+      }
+      Promise.resolve()
+        .then(() => (hasLowMem ? setLowMemoryMode(m.lowMemoryMode) : null))
+        .then(() => (hasWebGpu ? setUseWebGpu(m.useWebGpu) : null))
+        .then(() => send(withClient({ type: "config_result", id: m.id, ok: true, lowMemoryMode, useWebGpu }, clientId)))
+        .catch((e) => send(withClient({ type: "error", id: m.id, code: "error", message: e.message }, clientId)));
     } else if (m.type === "set_model") {
       const modelId = typeof m.modelId === "string" && Object.hasOwn(C.MODELS, m.modelId) ? m.modelId : "";
       if (!modelId) {
@@ -631,11 +967,42 @@
     }
   });
 
-  btnLoad.addEventListener("click", () => {
+  btnLoad.addEventListener("click", async () => {
     const s = spec();
-    if (!window.confirm(`モデル ${s.label} を読み込みます。\n未取得の場合は約 ${s.sizeGb} GB をダウンロードしてブラウザ内 (OPFS) に保存します。続行しますか？`)) return;
+    if (state !== "standby") {
+      if (!window.confirm(`モデル ${s.label} を読み込みます。\n未取得の場合は約 ${s.sizeGb} GB をダウンロードしてブラウザ内 (OPFS) に保存します。続行しますか？`)) return;
+    }
+    if (lowMemoryMode && LLM.state === "ready") {
+      await LLM.waitIdle();
+      await LLM.unload();
+    }
     loadModel(true);
   });
+  if (lowMemToggleEl) {
+    lowMemToggleEl.addEventListener("change", () => {
+      setLowMemoryMode(lowMemToggleEl.checked).catch((e) => log("[ERROR] 省メモリ設定切替失敗: " + e.message));
+    });
+  }
+  if (webGpuToggleEl) {
+    webGpuToggleEl.addEventListener("change", () => {
+      setUseWebGpu(webGpuToggleEl.checked).catch((e) => log("[ERROR] WebGPU 設定切替失敗: " + e.message));
+    });
+  }
+  if (llmWebGpuToggleEl) {
+    llmWebGpuToggleEl.addEventListener("change", () => {
+      llmUseWebGpu = !!llmWebGpuToggleEl.checked;
+      try { localStorage.setItem(LLM_WEBGPU_STORE_KEY, llmUseWebGpu ? "1" : "0"); } catch {}
+      log(`[LLM] 実験的 WebGPU オプションを ${llmUseWebGpu ? "ON" : "OFF"} にしました`);
+      if (LLM.setUseWebGpu) {
+        LLM.setUseWebGpu(llmUseWebGpu).catch((e) => log("[LLM][WARN] WebGPU 切替失敗: " + e.message));
+      }
+    });
+  }
+  if (btnUnload) {
+    btnUnload.addEventListener("click", () => {
+      unloadTts("手動操作により").catch((e) => log("[ERROR] TTS メモリ/VRAM 解放失敗: " + e.message));
+    });
+  }
   btnAbort.addEventListener("click", () => {
     btnAbort.disabled = true;
     worker.postMessage({ type: "abort_download" });
@@ -667,9 +1034,18 @@
   }
   async function switchModel(modelId) {
     if (state === "loading" || !worker) return;
+    const wasStandby = state === "standby";
     modelSelectEl.value = modelId;
     autoVoiceBytes = null;
     if (await checkCached()) {
+      if (lowMemoryMode && wasStandby) {
+        setState("standby", `${spec().label} / 省メモリ待機中`);
+        return;
+      }
+      if (lowMemoryMode && (LLM.state === "ready" || LLM.state === "busy" || LLM.state === "loading")) {
+        await LLM.waitIdle();
+        if (LLM.state === "ready") await LLM.unload();
+      }
       await loadModel(false);
     } else {
       if (workerDirty) {
@@ -709,17 +1085,29 @@
       setState("error", "Worker 初期化エラー: " + e.message);
       return;
     }
-    // 要約用 LLM（別 Worker）。TTS と同様に OPFS にあれば自動ロード
-    LLM.init({ log, onChange: onLlmChange, autoload: params.get("autoload") === "1" && IS_LOCAL_HOST });
-    // OPFS に保存済みなら自動ロード（通信なし）。
+    // 要約用 LLM（別 Worker）。通常は OPFS にあれば自動ロード、省メモリモード時は standby で待機
+    LLM.init({
+      log,
+      onChange: onLlmChange,
+      autoload: params.get("autoload") === "1" && IS_LOCAL_HOST,
+      skipAutoload: lowMemoryMode && !(params.get("autoload") === "1" && IS_LOCAL_HOST),
+      useWebGpu: llmUseWebGpu,
+      beforeRun: () => (lowMemoryMode ? ensureExclusive("llm") : Promise.resolve()),
+      shouldYield: () => lowMemoryMode && ttsWanted,
+    });
+    // OPFS に保存済みなら自動ロード（通信なし）。省メモリモード時は standby で待機し、最初の要求時にロードする。
     // ?autoload=1 は未取得でも確認なしでダウンロードする開発・自動テスト用のため、ローカルホスト配信時のみ有効
     // （公開サイトで有効だと、第三者がリンクを踏ませるだけで訪問者に 1.65 GB を取得させられる）
-    if (await checkCached()) loadModel(false);
-    else if (params.get("autoload") === "1" && IS_LOCAL_HOST) loadModel(true);
-    else {
+    if (await checkCached()) {
+      if (lowMemoryMode) setState("standby", `${spec().label} / 省メモリ待機中`);
+      else loadModel(false);
+    } else if (params.get("autoload") === "1" && IS_LOCAL_HOST) {
+      loadModel(true);
+    } else {
       if (params.get("autoload") === "1") log("autoload=1 はローカルホストでのみ有効です（無視しました）");
       setState("no_model");
     }
+    if (worker) worker.postMessage({ type: "probe_webgpu" });
   }
 
   setState("init");

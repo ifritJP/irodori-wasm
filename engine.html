@@ -26,6 +26,9 @@
     button:disabled { opacity: .5; cursor: default; }
     progress { width: 100%; }
     #log { font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; max-height: 260px; overflow: auto; background: #0f172a; color: #e2e8f0; padding: 8px; border-radius: 6px; }
+    .llm-test-box { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e2e8f0; }
+    #llm-test-input { width: 100%; box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; resize: vertical; }
+    #llm-test-output { margin: 8px 0 0; padding: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font: 13px/1.5 system-ui, sans-serif; white-space: pre-wrap; max-height: 220px; overflow: auto; display: none; }
     .muted { color: #64748b; font-size: 12px; }
   </style>
 </head>
@@ -44,6 +47,7 @@
         <option value="small">v5-Small (40 step)</option>
       </select>
       <button id="btn-load" class="primary" disabled>モデルを読み込む</button>
+      <button id="btn-unload" disabled>メモリ/VRAM 解放</button>
       <button id="btn-abort" disabled>ダウンロード中断</button>
       <button id="btn-delete" class="danger" disabled>モデルを削除</button>
     </div>
@@ -62,19 +66,39 @@
     <div id="llm-detail" class="muted"></div>
     <div class="row">
       <button id="btn-llm-load" disabled>要約用 LLM を読み込む</button>
+      <button id="btn-llm-unload" disabled>メモリ/VRAM 解放</button>
       <button id="btn-llm-abort" disabled>ダウンロード中断</button>
       <button id="btn-llm-delete" class="danger" disabled>モデルを削除</button>
       <span class="muted">ページの要約（ポッドキャスト風の読み上げ）・和訳・閲覧メモに使います。モデルごとに別々に保存され、切り替えても再ダウンロードは不要です</span>
     </div>
+    <div class="row">
+      <label><input type="checkbox" id="llm-webgpu-toggle" /> <strong>[実験的・既定 OFF]</strong> LLM に WebGPU (GPU) を使う（多くの環境・GPU で動作不安定、出力異常、または CPU より低速になるケースが多いため、通常は OFF のまま CPU 実行を推奨）</label>
+    </div>
     <div id="llm-progress-wrap" style="display:none; margin-top:10px;">
       <progress id="llm-progress" max="1" value="0"></progress>
       <div id="llm-progress-text" class="muted"></div>
+    </div>
+    <div class="llm-test-box">
+      <div class="muted" style="margin-bottom:4px;">LLM 動作確認テスト（選択中のモデルに直接プロンプトを送信して応答と速度を確認）</div>
+      <textarea id="llm-test-input" rows="2">ブラウザ上で動くローカル AI のメリットを 3 つ、簡潔に箇条書きで教えてください。</textarea>
+      <div class="row">
+        <button id="btn-llm-test-run" disabled>テスト実行</button>
+        <button id="btn-llm-test-stop" disabled>停止</button>
+        <span id="llm-test-status" class="muted"></span>
+      </div>
+      <pre id="llm-test-output"></pre>
     </div>
   </div>
 
   <div class="card">
     <div>受付: <span id="stats">0 件処理 / 待ち 0 件</span></div>
     <div id="last-text" class="muted"></div>
+    <div class="row">
+      <label><input type="checkbox" id="low-mem-toggle" /> 省メモリモード（TTS と LLM を交互にロード・Android 等の RAM が少ない端末向け／既定 OFF）</label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="webgpu-toggle" checked /> WebGPU (GPU) で音声デコード (TTS codec) を高速化（Chrome 系 GPU 対応環境向け／既定 ON）</label>
+    </div>
   </div>
 
   <div class="card">

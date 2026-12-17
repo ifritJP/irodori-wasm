@@ -137,14 +137,14 @@
   // （pthread 用ネスト Worker もネットワーク通信なしでメモリ内起動できる）
   //   TTS: createWorker()  /  LLM: createWorker("lfm_web.js", "llm-worker.js")
   async function createWorker(wasmJs = "irodori_web.js", workerJs = "worker.js") {
-    const [wasmJsRes, workerJsRes] = await Promise.all([
-      fetch(BASE_URL + "wasm/" + wasmJs),
-      fetch(BASE_URL + workerJs),
-    ]);
-    if (!wasmJsRes.ok) throw new Error(`${wasmJs} 取得失敗: ${wasmJsRes.status}`);
-    if (!workerJsRes.ok) throw new Error(`${workerJs} 取得失敗: ${workerJsRes.status}`);
-    const [wasmJsText, workerJsText] = await Promise.all([wasmJsRes.text(), workerJsRes.text()]);
-    const combined = `const BASE_URL = ${JSON.stringify(BASE_URL)};\n` + wasmJsText + "\n;\n" + workerJsText;
+    const fetches = [fetch(BASE_URL + "wasm/" + wasmJs), fetch(BASE_URL + workerJs)];
+    if (workerJs === "worker.js") fetches.push(fetch(BASE_URL + "codec-webgpu.js"));
+    const resList = await Promise.all(fetches);
+    if (!resList[0].ok) throw new Error(`${wasmJs} 取得失敗: ${resList[0].status}`);
+    if (!resList[1].ok) throw new Error(`${workerJs} 取得失敗: ${resList[1].status}`);
+    const texts = await Promise.all(resList.map((r) => (r.ok ? r.text() : Promise.resolve(""))));
+    const extra = workerJs === "worker.js" && texts[2] ? texts[2] + "\n;\n" : "";
+    const combined = `const BASE_URL = ${JSON.stringify(BASE_URL)};\n` + texts[0] + "\n;\n" + extra + texts[1];
     const blob = new Blob([combined], { type: "application/javascript" });
     return new Worker(URL.createObjectURL(blob));
   }

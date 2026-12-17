@@ -7,17 +7,19 @@
 //   （JS 側でのバッファ複製や MEMFS への二重保持をしない）。
 
 if (self.name === "em-pthread") {
-  if (typeof createLfmModule === "undefined") {
+  if (typeof createLfmModule === "undefined" && typeof createLfmGpuModule === "undefined") {
     importScripts((typeof BASE_URL !== "undefined" ? BASE_URL : new URL(".", self.location.href).href) + "wasm/lfm_web.js");
   }
 } else {
 
 const BASE = typeof BASE_URL !== "undefined" ? BASE_URL : new URL(".", self.location.href).href;
 const MOUNT = "/models";
+const IS_GPU_BUILD = typeof createLfmGpuModule !== "undefined";
 
 let Module = null;
 let api = null;
 let loaded = false;
+let gpuDeviceLost = false;
 let stopRequested = false;
 let generating = false;
 let activeDownloadAbort = null;
@@ -27,13 +29,17 @@ const log = (message) => post("log", { message });
 
 async function ensureModule() {
   if (Module) return Module;
-  log("WASM モジュールを読み込み中...");
-  if (typeof createLfmModule === "undefined") importScripts(BASE + "wasm/lfm_web.js");
+  log(`WASM モジュールを読み込み中... (${IS_GPU_BUILD ? "WebGPU+JSPI" : "CPU"})`);
+  if (!IS_GPU_BUILD && typeof createLfmModule === "undefined") importScripts(BASE + "wasm/lfm_web.js");
+  const factory = IS_GPU_BUILD ? createLfmGpuModule : createLfmModule;
   try {
-    Module = await createLfmModule({
+    Module = await factory({
       locateFile: (p) => BASE + "wasm/" + p,
       print: (t) => log("[stdout] " + t),
-      printErr: (t) => log("[stderr] " + t),
+      printErr: (t) => {
+        if (IS_GPU_BUILD && /Device lost/i.test(String(t || ""))) gpuDeviceLost = true;
+        log("[stderr] " + t);
+      },
     });
   } catch (e) {
     const raw = e && e.message ? e.message : String(e);
@@ -42,22 +48,23 @@ async function ensureModule() {
     }
     throw e;
   }
+  const asyncOpt = IS_GPU_BUILD ? { async: true } : undefined;
   api = {
-    init: Module.cwrap("w_init", "number", ["string", "number", "number"]),
-    destroy: Module.cwrap("w_destroy", null, []),
+    init: Module.cwrap("w_init", "number", ["string", "number", "number"], asyncOpt),
+    destroy: Module.cwrap("w_destroy", null, [], asyncOpt),
     setSampling: Module.cwrap("w_set_sampling", null, ["number", "number", "number", "number", "number"]),
     setThreads: Module.cwrap("w_set_threads", null, ["number"]),
-    start: Module.cwrap("w_start", "number", ["string"]),
-    prefillBegin: Module._w_prefill_begin ? Module.cwrap("w_prefill_begin", "number", ["string"]) : null,
+    start: Module.cwrap("w_start", "number", ["string"], asyncOpt),
+    prefillBegin: Module._w_prefill_begin ? Module.cwrap("w_prefill_begin", "number", ["string"], asyncOpt) : null,
     prefillReused: Module._w_prefill_reused ? Module.cwrap("w_prefill_reused", "number", []) : null,
-    prefillStep: Module._w_prefill_step ? Module.cwrap("w_prefill_step", "number", []) : null,
-    prefillAbort: Module._w_prefill_abort ? Module.cwrap("w_prefill_abort", null, []) : null,
-    next: Module.cwrap("w_next", "number", []),
+    prefillStep: Module._w_prefill_step ? Module.cwrap("w_prefill_step", "number", [], asyncOpt) : null,
+    prefillAbort: Module._w_prefill_abort ? Module.cwrap("w_prefill_abort", null, [], asyncOpt) : null,
+    next: Module.cwrap("w_next", "number", [], asyncOpt),
     stats: Module.cwrap("w_stats", "number", []),
     lastError: Module.cwrap("w_last_error", "number", []),
   };
   Module.FS.mkdir(MOUNT);
-  log("WASM モジュール準備完了");
+  log(`WASM モジュール準備完了 (${IS_GPU_BUILD ? "WebGPU" : "CPU"})`);
   return Module;
 }
 
@@ -116,20 +123,22 @@ async function downloadToOpfs({ url, opfsKey, knownBytes }) {
 async function loadFromFile(file, { threads, nCtx }) {
   await ensureModule();
   if (loaded) {
-    api.destroy();
+    await api.destroy();
     loaded = false;
   }
   try { Module.FS.unmount(MOUNT); } catch {}
   Module.WORKERFS.reader = null;
   Module.FS.mount(Module.WORKERFS, { blobs: [{ name: "model.gguf", data: file }] }, MOUNT);
-  post("progress", { phase: "モデルをメモリへ展開中", loaded: 0, total: 0 });
+  post("progress", { phase: `モデルをメモリへ展開中 (${IS_GPU_BUILD ? "WebGPU" : "CPU"})`, loaded: 0, total: 0 });
+  gpuDeviceLost = false;
   const t0 = performance.now();
-  const rc = api.init(`${MOUNT}/model.gguf`, threads, nCtx);
+  const rc = await api.init(`${MOUNT}/model.gguf`, threads, nCtx);
   if (rc !== 0) throw new Error("モデル初期化に失敗: " + lastError());
+  if (IS_GPU_BUILD && gpuDeviceLost) throw new Error("WebGPU Device lost が初期化中に発生しました");
   loaded = true;
   const sec = (performance.now() - t0) / 1000;
-  log(`モデル読込完了 (${sec.toFixed(2)} 秒, ${threads} スレッド, n_ctx=${nCtx})`);
-  post("loaded", { seconds: sec });
+  log(`モデル読込完了 [${IS_GPU_BUILD ? "WebGPU" : "CPU"}] (${sec.toFixed(2)} 秒, ${threads} スレッド, n_ctx=${nCtx})`);
+  post("loaded", { seconds: sec, backend: IS_GPU_BUILD ? "webgpu" : "cpu" });
 }
 
 async function loadOpfs({ url, opfsKey, knownBytes, threads, nCtx }) {
@@ -162,7 +171,7 @@ async function generate({ prompt, sampling, maxTokens, stopFlag: flag }) {
   generating = true;
   stopRequested = false;
   if (api.prefillBegin && api.prefillStep) {
-    const total = api.prefillBegin(prompt);
+    const total = await api.prefillBegin(prompt);
     if (total < 0) {
       generating = false;
       throw new Error("プロンプト処理に失敗: " + lastError());
@@ -172,12 +181,12 @@ async function generate({ prompt, sampling, maxTokens, stopFlag: flag }) {
     post("prefill", { done: pos, total, reused });
     while (pos < total) {
       if (stopped()) {
-        if (api.prefillAbort) api.prefillAbort();
+        if (api.prefillAbort) await api.prefillAbort();
         generating = false;
         post("done", { stats: JSON.parse(Module.UTF8ToString(api.stats())), stopped: true });
         return;
       }
-      pos = api.prefillStep();
+      pos = await api.prefillStep();
       if (pos < 0) {
         generating = false;
         throw new Error("プロンプト処理に失敗: " + lastError());
@@ -185,7 +194,7 @@ async function generate({ prompt, sampling, maxTokens, stopFlag: flag }) {
       post("prefill", { done: pos, total, reused });
     }
   } else {
-    const n = api.start(prompt);
+    const n = await api.start(prompt);
     if (n < 0) {
       generating = false;
       throw new Error("プロンプト処理に失敗: " + lastError());
@@ -197,7 +206,7 @@ async function generate({ prompt, sampling, maxTokens, stopFlag: flag }) {
   let buf = "";
   let lastFlush = performance.now();
   while (!stopped() && count < maxTokens) {
-    const p = api.next();
+    const p = await api.next();
     if (!p) break;
     buf += Module.UTF8ToString(p);
     count++;
