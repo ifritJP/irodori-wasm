@@ -26,6 +26,8 @@ Firefox 162 で実測したところ、拡張機能の内部（拡張ページ�
 | `model=mf` | v5-Small-MF（4 step）を使う |
 | `model=small` | v5-Small（40 step）を使う |
 | `model=pdd2` | v5-Small-PDD（2 step、Voice Design 対応）を使う。**既定**（取得先が未設定の配信では MF が既定） |
+| `lowmem=1` / `lowmem=0` | 省メモリモード（TTS と LLM を交互にロード）を有効／無効にする（`version` 6 以降。指定が無い場合は `localStorage` の設定、既定 OFF） |
+| `webgpu=1` / `webgpu=0` | WebGPU による音声デコード（codec）高速化を有効／無効にする（`version` 7 以降。指定が無い場合は `localStorage` の設定、既定 ON。非対応ブラウザでは自動で CPU 実行） |
 | `autoload=1` | OPFS にモデル（TTS・要約用 LLM）が無い場合でも、確認なしでダウンロードして読み込む（開発・自動テスト用。**127.0.0.1 / localhost で配信している場合のみ有効**） |
 
 OPFS にモデルが保存済みなら、`autoload` を付けなくても通信なしで自動的に読み込みます。
@@ -46,7 +48,8 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 | `podcast` | `id`, `text`, `title?`, `jobId?`, `clientId?` | ページ本文を要約用 LLM でポッドキャスト風の読み上げ原稿にする。原稿は 1 文できるたびに `script_sentence` で返る（音声合成はしない。各文を `synthesize` に回すのは呼び出し側） |
 | `llm_generate` | `id`, `user` または `prompt`, `jobId?`, `clientId?`, `sampling?`, `maxTokens?`, `priority?`, `split?` | 汎用 LLM 生成（`version` 3 以降）。`user`（`version` 4 以降、推奨）はユーザー発話だけのテキストで、エンジンが選択中の LLM のチャットテンプレートを付けて実行する。`prompt` はテンプレート込みの生プロンプトをそのまま実行する（`version` 3 互換。LFM3 の書式で書かれたものは他の LLM では品質が落ちる）。両方の指定はエラー。上限 16,000 文字（テンプレート込み）。1 行（`split="line"`、既定）または 1 文（`split="sentence"`）できるたびに `llm_line`、完了時に `llm_done` を返す。`maxTokens` は 1〜2000（既定 900）。`priority` は `"high"`（既定）または `"low"`（`high` の待ちが空のときだけ実行。実行中に `high` が来ても中断しない）。`sampling` は `{ temp?, topK?, topP?, repeatPenalty?, seed? }` |
 | `set_voice` | `id`, `data` (ArrayBuffer / `null`), `clientId?` | 声色参照（`.voice.gguf`）を設定する。以後の `synthesize` すべてに効く。`null` で解除。モデル再読込後も自動で付け直す。画面には表示しない |
-| `set_model` | `id`, `modelId` (`"mf"` / `"small"` / `"pdd2"`（`version` 5 以降）), `clientId?` | TTS モデルを切り替える。OPFS に保存済みならそのまま自動ロード、未取得なら `no_model` 状態へ遷移する。取得先が未設定のモデル（HF 登録前の `pdd2` など）は `unavailable` エラー |
+| `set_model` | `id`, `modelId` (`"mf"` / `"small"` / `"pdd2"`（`version` 5 以降）), `clientId?` | TTS モデルを切り替える。OPFS に保存済みならそのまま自動ロード（省メモリモードかつ `standby` 時は `standby` のまま選択のみ更新）、未取得なら `no_model` 状態へ遷移する。取得先が未設定のモデル（HF 登録前の `pdd2` など）は `unavailable` エラー |
+| `set_config` | `id`, `lowMemoryMode?` (boolean), `useWebGpu?` (boolean), `clientId?` | 省メモリモード（`version` 6 以降）および WebGPU codec 高速化（`version` 7 以降）を切り替える。省メモリ ON 時はアイドル中の LLM をアンロードして即解放、OFF 時は `standby` のモデルを自動ロードする。`useWebGpu` はモデル再読込なしで動的に GPU 展開／破棄を切り替える |
 | `make_voice` | `id`, `wav` (ArrayBuffer), `normalizeLufs?`, `clientId?` | 参照音声（16/24/32-bit PCM か 32-bit float の WAV、最長 120 秒）から `.voice.gguf` を作る。作った声はそのまま適用される。画面には表示しない |
 | `cancel` | `jobId?`, `clientId?` | 指定した `jobId` の待ち行列（合成・LLM 生成）を破棄する（省略時は全件、`clientId` 指定時はそのクライアントの要求のみ）。実行中の合成 1 件は止まらない。LLM 生成は途中で止まる |
 
@@ -54,7 +57,7 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 
 | type | フィールド | 説明 |
 |:--|:--|:--|
-| `status` | `version`, `state`, `info`, `modelId`, `model`, `queued`, `threads`, `llmState`, `llmInfo`, `llmQueued`, `llmModelId`, `llmModel` | 状態が変わるたびに送信される。`version` 2 以降で `podcast` / `set_voice`、`version` 3 以降で `llm_generate` / `clientId` / `set_model`、`version` 4 以降で `llm_generate` の `user` と `llmModelId`（選択中の LLM の id）/ `llmModel`（表示名）、`version` 5 以降で `set_model` の `"pdd2"` に対応 |
+| `status` | `version`, `state`, `info`, `modelId`, `model`, `queued`, `threads`, `lowMemoryMode`, `useWebGpu`, `llmState`, `llmInfo`, `llmQueued`, `llmModelId`, `llmModel` | 状態が変わるたびに送信される。`version` 2 以降で `podcast` / `set_voice`、`version` 3 以降で `llm_generate` / `clientId` / `set_model`、`version` 4 以降で `llm_generate` の `user` と `llmModelId`（選択中の LLM の id）/ `llmModel`（表示名）、`version` 5 以降で `set_model` の `"pdd2"`、`version` 6 以降で `lowMemoryMode`・`standby` 状態・`set_config`、`version` 7 以降で `useWebGpu` に対応 |
 | `result` | `id`, `jobId`, `clientId?`, `pcm` (Float32Array, mono), `sampleRate`, `stats`, `voiceBytes?` | 合成結果（`saveVoiceFromCaption: true` 時は生成した `.voice.gguf` の ArrayBuffer を `voiceBytes` に含む） |
 | `script_sentence` | `id`, `jobId`, `clientId?`, `index`, `text` | `podcast` の原稿 1 文 |
 | `script_done` | `id`, `jobId`, `clientId?`, `text`, `stats` | `podcast` の原稿が完成した（`text` は全文） |
@@ -63,17 +66,18 @@ OPFS にモデルが保存済みなら、`autoload` を付けなくても通信�
 | `llm_done` | `id`, `jobId`, `clientId?`, `text`, `stats` | `llm_generate` の生成が完了した（`text` は生出力全文） |
 | `voice_result` | `id`, `clientId?`, `ok`, `applied` | `set_voice` の結果。`applied: false` はモデル読込後に適用されることを表す |
 | `model_result` | `id`, `clientId?`, `ok`, `modelId`, `state` | `set_model` の結果 |
+| `config_result` | `id`, `clientId?`, `ok`, `lowMemoryMode`, `useWebGpu` | `set_config` の結果（`version` 6 以降、`useWebGpu` は `version` 7 以降） |
 | `voice_made` | `id`, `clientId?`, `data` (ArrayBuffer, .voice.gguf), `tookSeconds` | `make_voice` の結果 |
 | `error` | `id`, `jobId`, `clientId?`, `code`, `message` | `code`: `no_model` / `no_coi` / `error` / `bad_request` / `synth_failed` / `bad_voice` / `llm_unavailable` / `llm_no_model` / `llm_error` / `llm_empty` / `llm_failed` / `unavailable`（`set_model` で取得先のないモデル） |
 
-`state` は `init` → `no_coi` / `no_model` / `loading` → `ready`（失敗時は `error`）と変わります。
+`state` は `init` → `no_coi` / `no_model` / `standby`（省メモリ ON・OPFS 取得済み）/ `loading` → `ready`（失敗時は `error`）と変わります。
 `no_model` の間に届いた要求は、すぐ `error`（`code: "no_model"`）で返されます。
-`loading` 中に届いた要求は、読み込みが終わるまで待ち行列に残ります。
+`standby` や `loading` 中に届いた要求は、必要な切替・読み込みが終わるまで待ち行列に残ります。
 長い `text` はエンジンが句読点で約 60 字ずつに区切って順に合成し、PCM をつなげて 1 件の `result` で返します
 （1 回の合成が長いと、固定 3.6 GB の wasm メモリを使い切って落ちるため。実測では声色ありで約 80 字、なしで約 110 字から失敗）。
 それでも wasm が異常終了した場合は、その要求に `error` を返し、Worker を作り直してモデルと声色を読み直します（数秒）。
 
-`llmState`（要約用 LLM）は `unavailable`（`wasm/lfm_web.wasm` が無い）/ `init` / `no_model` / `loading` / `ready` / `busy` / `error` です。
+`llmState`（要約用 LLM）は `unavailable`（`wasm/lfm_web.wasm` が無い）/ `init` / `no_model` / `standby`（省メモリ ON・OPFS 取得済み）/ `loading` / `ready` / `busy` / `error` です。
 LLM は TTS とは別の Worker で動き、エンジンタブの「モデル」で選んで「要約用 LLM を読み込む」で取得します（選択はエンジンページのオリジンに保存）。
 モデルごとに OPFS に別々に保存されるので、切り替えても再ダウンロードは不要です。切り替えは読み込み中・生成中にはできません。
 選べる LLM と各ライセンスは `web/irodori-common.js` の `LLM_MODELS` を参照してください（既定は LFM3-1.7B QAD-Q4_0、約 1.05 GB）。

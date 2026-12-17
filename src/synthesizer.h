@@ -65,6 +65,8 @@ public:
     struct Result {
         std::vector<float> samples;
         std::vector<float> latent;
+        std::vector<float> decode_latent;  // run_codec=false 時に codec 入力用の decoded フレームを保持
+        int64_t target_samples = 0;
         int latent_dim = 0;
         int frames = 0;
         int64_t tokens = 0;
@@ -73,7 +75,9 @@ public:
     };
 
     /** The speech of `r` in `voice`; a request the runtime would refuse throws RequestError naming the option. */
-    Result synthesize(const Request & r, const Voice & voice);
+    Result synthesize(const Request & r, const Voice & voice, bool run_codec = true);
+
+    std::vector<float> decode_codec(const std::vector<float> & decode_latent) const { return codec_.decode(decode_latent); }
 
     int sample_rate() const { return codec_.sample_rate(); }
     bool meanflow() const { return dit_.meanflow(); }

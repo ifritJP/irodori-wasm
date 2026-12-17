@@ -17,6 +17,8 @@ const CHUNK_BYTES = 16 * 1024 * 1024; // 16 MiB
 let Module = null;
 let modelLoaded = false;
 let activeDownloadAbort = null;
+let webgpuCodec = null; // WebGPU codec インスタンス（利用可能時のみ）
+let useWebGpuCodec = true; // WebGPU codec オプション（既定 ON、OFF で CPU 強制）
 
 function post(type, payload = {}) {
   self.postMessage({ type, ...payload });
@@ -338,10 +340,40 @@ async function loadVoice(voiceUrl, voiceFile) {
   log(`話者ファイル読込完了 (${data.byteLength} bytes)`);
 }
 
-async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localModelFile, voiceUrl, localVoiceFile, precision, threads }) {
+async function initWebGpuCodecIfEnabled() {
+  if (!useWebGpuCodec) {
+    if (webgpuCodec) {
+      try { webgpuCodec.destroy(); } catch {}
+      webgpuCodec = null;
+    }
+    log("[WebGPU] オプション OFF のため CPU WASM codec を使用します");
+    return false;
+  }
+  if (webgpuCodec) return true;
+  if (!Module || !modelLoaded) return false;
+  if (typeof globalThis.IrodoriWebGpuCodec === "undefined" || !Module._irodori_codec_meta_json) return false;
+  try {
+    const metaJson = Module.UTF8ToString(Module._irodori_codec_meta_json());
+    if (metaJson) {
+      const meta = JSON.parse(metaJson);
+      webgpuCodec = await globalThis.IrodoriWebGpuCodec.create(Module.HEAPU8, meta, log);
+    }
+  } catch (ge) {
+    log("[WebGPU][WARN] codec 初期化失敗のため CPU WASM codec を使用します: " + (ge && ge.message ? ge.message : ge));
+    webgpuCodec = null;
+  }
+  return !!webgpuCodec;
+}
+
+async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localModelFile, voiceUrl, localVoiceFile, precision, threads, useWebGpu }) {
   const tTotal0 = performance.now();
+  if (typeof useWebGpu === "boolean") useWebGpuCodec = useWebGpu;
   await ensureModule();
 
+  if (webgpuCodec) {
+    try { webgpuCodec.destroy(); } catch {}
+    webgpuCodec = null;
+  }
   if (modelLoaded) {
     Module._irodori_destroy();
     modelLoaded = false;
@@ -360,7 +392,15 @@ async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localMode
     totalSize = res.size;
   } else {
     const opfs = await getOpfsStatus(opfsKey);
-    if (opfs.supported && opfs.cached) {
+    const opfsSizeOk = !knownBytes || opfs.size === knownBytes;
+    if (opfs.supported && opfs.cached && !opfsSizeOk) {
+      log(`OPFS キャッシュが不完全なサイズです (${opfs.size} / ${knownBytes} bytes): ${opfsKey} — 削除してやり直します`);
+      try {
+        const root = await navigator.storage.getDirectory();
+        await root.removeEntry(opfsKey);
+      } catch {}
+    }
+    if (opfs.supported && opfs.cached && opfsSizeOk) {
       // OPFS に保存済みならネットワーク通信なしで直接ロード（オフラインでも動作）
       totalSize = opfs.size;
       sourceLabel = `ブラウザストレージ OPFS (${opfsKey})`;
@@ -403,6 +443,9 @@ async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localMode
   }
   modelLoaded = true;
 
+  // WebGPU オプション ON かつ利用可能な環境（Chrome / Vivaldi 等）では codec 重みを GPU へ展開する
+  await initWebGpuCodecIfEnabled();
+
   await loadVoice(voiceUrl, localVoiceFile);
 
   const initSec = Module._irodori_load_seconds();
@@ -440,25 +483,80 @@ async function handleSynthesize({ text, style, voiceCaption, seed, steps, thread
   const stepInfo = steps > 0 ? `, steps=${steps}` : "";
   const thrInfo = threads > 0 ? `, threads=${threads}` : "";
   log(`合成開始: "${text.slice(0, 40)}${text.length > 40 ? "..." : ""}" (seed=${seed}${stepInfo}${thrInfo}${vdInfo})`);
-  const rc = Module.ccall(
-    "irodori_synthesize",
-    "number",
-    ["string", "string", "string", "number", "number"],
-    [text, style || "", voiceCaption || "", seed >>> 0, steps | 0]
-  );
-  if (rc !== 0) {
-    const err = Module.UTF8ToString(Module._irodori_last_error());
-    throw new Error("合成失敗: " + err);
-  }
-  const rawPtr = Module._irodori_result_samples();
-  const ptr = rawPtr >>> 0;
-  const len = Module._irodori_result_length();
   const sr = Module._irodori_sample_rate();
-  const stats = JSON.parse(Module.UTF8ToString(Module._irodori_result_stats_json()));
+  let pcm = null;
+  let stats = null;
 
-  const pcm = new Float32Array(len);
-  if (ptr !== 0 && len > 0) {
-    pcm.set(Module.HEAPF32.subarray(ptr >>> 2, (ptr >>> 2) + len));
+  if (useWebGpuCodec && webgpuCodec && Module._irodori_synthesize_latent) {
+    const tAll0 = performance.now();
+    const rc = Module.ccall(
+      "irodori_synthesize_latent",
+      "number",
+      ["string", "string", "string", "number", "number"],
+      [text, style || "", voiceCaption || "", seed >>> 0, steps | 0]
+    );
+    if (rc !== 0) {
+      const err = Module.UTF8ToString(Module._irodori_last_error());
+      throw new Error("合成失敗: " + err);
+    }
+    stats = JSON.parse(Module.UTF8ToString(Module._irodori_result_stats_json()));
+    const lPtr = Module._irodori_decode_latent_ptr() >>> 0;
+    const lLen = Module._irodori_decode_latent_length();
+    const targetSamples = Module._irodori_target_samples();
+    const latent = new Float32Array(lLen);
+    if (lPtr !== 0 && lLen > 0) {
+      latent.set(Module.HEAPF32.subarray(lPtr >>> 2, (lPtr >>> 2) + lLen));
+    }
+    try {
+      const tCodec0 = performance.now();
+      pcm = await webgpuCodec.decode(latent, targetSamples);
+      const codecSec = (performance.now() - tCodec0) / 1000;
+      const totalSec = (performance.now() - tAll0) / 1000;
+      stats.codec = Number(codecSec.toFixed(3));
+      stats.took = Number(totalSec.toFixed(3));
+      stats.rtfx = totalSec > 0 ? Number((stats.audio / totalSec).toFixed(3)) : 0;
+      stats.codecBackend = webgpuCodec.useF16 ? "webgpu-f16" : "webgpu-f32";
+      log(
+        `[WebGPU] synth done: audio=${stats.audio.toFixed(2)}s, took=${totalSec.toFixed(2)}s, rtfx=${stats.rtfx.toFixed(2)} (text=${stats.text}s, sampling=${stats.sampling}s, codec=${codecSec.toFixed(3)}s [${stats.codecBackend}])`
+      );
+    } catch (ge) {
+      log("[WebGPU][WARN] デコード失敗、CPU codec へフォールバックします: " + (ge && ge.message ? ge.message : ge));
+      try { webgpuCodec.destroy(); } catch {}
+      webgpuCodec = null;
+      const tCpu0 = performance.now();
+      const crc = Module._irodori_decode_cpu();
+      if (crc !== 0) throw new Error("CPU codec フォールバック失敗: " + Module.UTF8ToString(Module._irodori_last_error()));
+      const codecSec = (performance.now() - tCpu0) / 1000;
+      const totalSec = (performance.now() - tAll0) / 1000;
+      const rawPtr = Module._irodori_result_samples() >>> 0;
+      const len = Module._irodori_result_length();
+      pcm = new Float32Array(len);
+      if (rawPtr !== 0 && len > 0) pcm.set(Module.HEAPF32.subarray(rawPtr >>> 2, (rawPtr >>> 2) + len));
+      stats.codec = Number(codecSec.toFixed(3));
+      stats.took = Number(totalSec.toFixed(3));
+      stats.rtfx = totalSec > 0 ? Number((stats.audio / totalSec).toFixed(3)) : 0;
+      stats.codecBackend = "cpu-fallback";
+    }
+  } else {
+    const rc = Module.ccall(
+      "irodori_synthesize",
+      "number",
+      ["string", "string", "string", "number", "number"],
+      [text, style || "", voiceCaption || "", seed >>> 0, steps | 0]
+    );
+    if (rc !== 0) {
+      const err = Module.UTF8ToString(Module._irodori_last_error());
+      throw new Error("合成失敗: " + err);
+    }
+    const rawPtr = Module._irodori_result_samples();
+    const ptr = rawPtr >>> 0;
+    const len = Module._irodori_result_length();
+    stats = JSON.parse(Module.UTF8ToString(Module._irodori_result_stats_json()));
+    stats.codecBackend = "cpu";
+    pcm = new Float32Array(len);
+    if (ptr !== 0 && len > 0) {
+      pcm.set(Module.HEAPF32.subarray(ptr >>> 2, (ptr >>> 2) + len));
+    }
   }
 
   let voiceBytes = null;
@@ -625,6 +723,91 @@ async function handleMakeVoice({ wavBytes, fileName, normalizeLufs }) {
   }
 }
 
+// Step 0 診断: Web Worker 内での WebGPU 利用可否・アダプタ・shader-f16・上限値・最小 Compute Shader 実動確認
+async function handleProbeWebGpu() {
+  try {
+    if (typeof navigator === "undefined" || !navigator.gpu) {
+      log("[WebGPU診断] Worker内: navigator.gpu 未対応（CPU WASM codec のみ）");
+      return;
+    }
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) {
+      log("[WebGPU診断] Worker内: navigator.gpu は存在するが requestAdapter() が null");
+      return;
+    }
+    let infoObj = adapter.info || null;
+    if (!infoObj && typeof adapter.requestAdapterInfo === "function") {
+      try { infoObj = await adapter.requestAdapterInfo(); } catch {}
+    }
+    const adapterDesc = infoObj
+      ? [infoObj.vendor, infoObj.architecture, infoObj.device, infoObj.description].filter(Boolean).join(" / ") || "unknown"
+      : "unknown";
+    const features = adapter.features ? Array.from(adapter.features).sort().join(",") : "";
+    const shaderF16 = adapter.features ? adapter.features.has("shader-f16") : false;
+    const lim = adapter.limits || {};
+    const maxStorageMiB = lim.maxStorageBufferBindingSize ? Math.round(lim.maxStorageBufferBindingSize / 1048576) : 0;
+    const maxBufMiB = lim.maxBufferSize ? Math.round(lim.maxBufferSize / 1048576) : 0;
+    const wgMem = lim.maxComputeWorkgroupStorageSize || 0;
+    const wgInv = lim.maxComputeInvocationsPerWorkgroup || 0;
+    const wgSize = `${lim.maxComputeWorkgroupSizeX || 0}x${lim.maxComputeWorkgroupSizeY || 0}x${lim.maxComputeWorkgroupSizeZ || 0}`;
+    const wgDim = lim.maxComputeWorkgroupsPerDimension || 0;
+    const maxDynU = lim.maxDynamicUniformBuffersPerPipelineLayout || 0;
+    const maxStorStage = lim.maxStorageBuffersPerShaderStage || 0;
+    const maxUniSize = lim.maxUniformBufferBindingSize || 0;
+
+    let computeStatus = "未実施";
+    let device = null;
+    try {
+      device = await adapter.requestDevice(shaderF16 ? { requiredFeatures: ["shader-f16"] } : {});
+      const code = `
+        @group(0) @binding(0) var<storage, read> src: array<f32>;
+        @group(0) @binding(1) var<storage, read_write> dst: array<f32>;
+        @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+          dst[gid.x] = src[gid.x] * 2.0 + 1.0;
+        }`;
+      const mod = device.createShaderModule({ code });
+      const pipe = device.createComputePipeline({ layout: "auto", compute: { module: mod, entryPoint: "main" } });
+      const inBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const outBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const readBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(inBuf, 0, new Float32Array([3.0, 5.0, 7.0, 9.0]));
+      const bg = device.createBindGroup({
+        layout: pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: inBuf } },
+          { binding: 1, resource: { buffer: outBuf } },
+        ],
+      });
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, bg);
+      pass.dispatchWorkgroups(4);
+      pass.end();
+      enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 16);
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const out = Array.from(new Float32Array(readBuf.getMappedRange()));
+      readBuf.unmap();
+      const ok = out[0] === 7 && out[1] === 11 && out[2] === 15 && out[3] === 19;
+      computeStatus = ok ? "OK" : `値不一致(${out.join(",")})`;
+      inBuf.destroy();
+      outBuf.destroy();
+      readBuf.destroy();
+    } catch (ce) {
+      computeStatus = "失敗: " + (ce && ce.message ? ce.message : String(ce));
+    } finally {
+      if (device) try { device.destroy(); } catch {}
+    }
+    log(
+      `[WebGPU診断] Worker内OK / adapter=${adapterDesc} / fallback=${!!adapter.isFallbackAdapter} / shader-f16=${shaderF16 ? "yes" : "no"} / maxStorage=${maxStorageMiB}MiB / maxBuf=${maxBufMiB}MiB / wgMem=${wgMem}B / wgInv=${wgInv} / wgSize=${wgSize} / wgDim=${wgDim} / dynU=${maxDynU} / storPerStage=${maxStorStage} / maxUni=${maxUniSize}B / compute=${computeStatus}`
+    );
+    log(`[WebGPU診断] features: ${features || "(none)"}`);
+  } catch (e) {
+    log("[WebGPU診断] エラー: " + (e && e.message ? e.message : String(e)));
+  }
+}
+
 self.onmessage = async (ev) => {
   const { type, ...data } = ev.data;
   try {
@@ -660,6 +843,12 @@ self.onmessage = async (ev) => {
       await handleSynthesize(data);
     } else if (type === "make_voice") {
       await handleMakeVoice(data);
+    } else if (type === "probe_webgpu") {
+      await handleProbeWebGpu();
+    } else if (type === "set_webgpu") {
+      useWebGpuCodec = !!data.useWebGpu;
+      const active = await initWebGpuCodecIfEnabled();
+      post("webgpu_updated", { useWebGpu: useWebGpuCodec, active });
     }
   } catch (e) {
     const msg = e && e.stack ? `${e.message}\n${e.stack}` : String(e);

@@ -30,9 +30,12 @@ struct State {
     Voice voice;
     std::vector<float> last_samples;
     std::vector<float> last_latent;
+    std::vector<float> last_decode_latent;
+    int last_target_samples = 0;
     int last_latent_dim = 0;
     double last_audio_seconds = 0.0;
     std::string last_stats_json;
+    std::string codec_meta_json;
     std::string last_kernel_info;
     std::string last_error;
     double load_seconds = 0.0;
@@ -77,9 +80,12 @@ void irodori_destroy() {
     g_state.voice = Voice{};
     g_state.last_samples.clear();
     g_state.last_latent.clear();
+    g_state.last_decode_latent.clear();
+    g_state.last_target_samples = 0;
     g_state.last_latent_dim = 0;
     g_state.last_audio_seconds = 0.0;
     g_state.last_stats_json.clear();
+    g_state.codec_meta_json.clear();
     g_state.last_kernel_info.clear();
     g_state.last_error.clear();
     g_state.load_seconds = 0.0;
@@ -258,6 +264,151 @@ int irodori_sample_rate() {
 EMSCRIPTEN_KEEPALIVE
 const char * irodori_result_stats_json() {
     return g_state.last_stats_json.c_str();
+}
+
+// WebGPU codec オフロード用: DiT サンプリングまで実行し、codec 入力の latent と目標サンプル数を返す
+EMSCRIPTEN_KEEPALIVE
+int irodori_synthesize_latent(const char * text, const char * style, const char * voice_caption, uint32_t seed, int steps) {
+    try {
+        if (!g_state.synth || !g_state.options) {
+            set_error("model is not initialized");
+            return -1;
+        }
+        if (!text || text[0] == '\0') {
+            set_error("text is empty");
+            return -1;
+        }
+        Values vals;
+        if (style && style[0] != '\0') {
+            if (!g_state.synth->has_style()) {
+                set_error("このモデルはスタイル指定 (instructions) に対応していません");
+                return -1;
+            }
+            vals["instructions"] = std::string(style);
+        }
+        const bool use_voice_design = (voice_caption && voice_caption[0] != '\0');
+        if (use_voice_design) {
+            if (!g_state.synth->has_caption()) {
+                set_error("このモデルは Voice Design (voice_caption) に対応していません。v5-Small モデルを読み込んでください。");
+                return -1;
+            }
+            vals["voice_caption"] = std::string(voice_caption);
+        }
+        if (steps > 0) vals["steps"] = (double) steps;
+        Request req = g_state.options->request(text, vals, (uint64_t) seed);
+        req.seed = (uint64_t) seed;
+
+        const Voice empty_voice{};
+        const Voice & active_voice = use_voice_design ? empty_voice : g_state.voice;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        Synthesizer::Result res = g_state.synth->synthesize(req, active_voice, /*run_codec=*/false);
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const int sr = g_state.synth->sample_rate();
+        const double audio = (double) res.target_samples / (double) sr;
+
+        g_state.last_samples.clear();
+        g_state.last_latent = std::move(res.latent);
+        g_state.last_decode_latent = std::move(res.decode_latent);
+        g_state.last_target_samples = (int) res.target_samples;
+        g_state.last_latent_dim = res.latent_dim;
+        g_state.last_audio_seconds = audio;
+        const int decode_frames = res.latent_dim > 0 ? (int) (g_state.last_decode_latent.size() / (size_t) res.latent_dim) : 0;
+        char json_buf[512];
+        std::snprintf(json_buf, sizeof json_buf,
+                      "{\"audio\":%.3f,\"took\":%.3f,\"text\":%.3f,\"sampling\":%.3f,\"sample_rate\":%d,\"samples\":%d,\"decode_frames\":%d,\"latent_dim\":%d}",
+                      audio, took, res.text_seconds, res.sampling_seconds, sr, g_state.last_target_samples, decode_frames, res.latent_dim);
+        g_state.last_stats_json = json_buf;
+        return 0;
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return -1;
+    } catch (...) {
+        set_error("unknown C++ exception in irodori_synthesize_latent");
+        return -1;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+const float * irodori_decode_latent_ptr() {
+    return g_state.last_decode_latent.empty() ? nullptr : g_state.last_decode_latent.data();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_decode_latent_length() {
+    return (int) g_state.last_decode_latent.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int irodori_target_samples() {
+    return g_state.last_target_samples;
+}
+
+// 保持中の last_decode_latent を CPU codec でデコードする（WebGPU 失敗時フォールバック＆数値比較用）
+EMSCRIPTEN_KEEPALIVE
+int irodori_decode_cpu() {
+    try {
+        if (!g_state.synth || g_state.last_decode_latent.empty()) {
+            set_error("decode latent is empty");
+            return -1;
+        }
+        g_state.last_samples = g_state.synth->decode_codec(g_state.last_decode_latent);
+        if (g_state.last_target_samples > 0 && (size_t) g_state.last_target_samples < g_state.last_samples.size()) {
+            g_state.last_samples.resize((size_t) g_state.last_target_samples);
+        }
+        return 0;
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return -1;
+    }
+}
+
+// codec.dec.* の全テンソルメタ情報（型・形状・WASM メモリポインタ・バイト数）を JSON で返す
+EMSCRIPTEN_KEEPALIVE
+const char * irodori_codec_meta_json() {
+    try {
+        if (!g_state.model) {
+            set_error("model is not initialized");
+            return "";
+        }
+        if (!g_state.codec_meta_json.empty()) return g_state.codec_meta_json.c_str();
+        const Gguf & m = *g_state.model;
+        const int latent_dim = (int) m.u64("irodori-tts.latent_dim");
+        const int hop = (int) m.u64("irodori-tts.codec.hop_length");
+        const int sr = (int) m.u64("speech.sample_rate");
+        const std::vector<int64_t> rates = m.ints("irodori-tts.codec.decoder_rates");
+        std::string j = "{\"latent_dim\":" + std::to_string(latent_dim) +
+                        ",\"hop_length\":" + std::to_string(hop) +
+                        ",\"sample_rate\":" + std::to_string(sr) +
+                        ",\"rates\":[";
+        for (size_t i = 0; i < rates.size(); i++) {
+            if (i > 0) j += ",";
+            j += std::to_string(rates[i]);
+        }
+        j += "],\"tensors\":{";
+        bool first = true;
+        for (const auto & kv : m.tensors()) {
+            const std::string & name = kv.first;
+            if (name.rfind("codec.dec.", 0) != 0) continue;
+            const Tensor & t = kv.second;
+            const char * tname = t.type == DType::F32 ? "F32" : t.type == DType::F16 ? "F16" : t.type == DType::Q8_0 ? "Q8_0" : "OTHER";
+            if (!first) j += ",";
+            first = false;
+            j += "\"" + name + "\":{\"type\":\"" + tname + "\",\"ne\":[";
+            for (size_t i = 0; i < t.ne.size(); i++) {
+                if (i > 0) j += ",";
+                j += std::to_string(t.ne[i]);
+            }
+            j += "],\"ptr\":" + std::to_string((uint32_t) reinterpret_cast<uintptr_t>(t.data)) +
+                 ",\"bytes\":" + std::to_string(t.bytes) + "}";
+        }
+        j += "}}";
+        g_state.codec_meta_json = std::move(j);
+        return g_state.codec_meta_json.c_str();
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return "";
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE

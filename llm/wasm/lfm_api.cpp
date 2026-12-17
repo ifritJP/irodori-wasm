@@ -36,9 +36,15 @@ struct State {
     // WASM での実測 (Ryzen 9 9900X) に基づく既定値:
     //  - flash attention は WASM では prefill が遅くなるので無効
     //  - KV は F32（f16 は変換コストが大きい）。n_ctx が大きいときはメモリ節約のため F16
+#ifdef GGML_USE_WEBGPU
+    int flash_attn = 0;    // Adreno WebGPU で FA が不安定なため OFF
+    int n_ubatch = 128;
+    int kv_f32 = 0;        // WebGPU では F16 KV が高速・省メモリ
+#else
     int flash_attn = 0;    // -1 auto, 0 off, 1 on
     int n_ubatch = 256;
     int kv_f32 = -1;       // -1 auto (n_ctx <= 8192 で F32), 0 F16, 1 F32
+#endif
 
     int n_prompt = 0, n_reused = 0, n_gen = 0;
     double t_prompt = 0, t_gen = 0, t_load = 0;
@@ -51,7 +57,13 @@ struct State {
 State g;
 
 void log_cb(ggml_log_level level, const char * text, void *) {
+#ifdef GGML_USE_WEBGPU
+    if (level >= GGML_LOG_LEVEL_WARN || (text && (std::strstr(text, "webgpu") || std::strstr(text, "WebGPU") || std::strstr(text, "offloaded")))) {
+        std::fputs(text, stderr);
+    }
+#else
     if (level >= GGML_LOG_LEVEL_WARN) std::fputs(text, stderr);
+#endif
 }
 
 double since(clk::time_point t0) {
@@ -154,6 +166,9 @@ int lfm_init(const char * path, int n_threads, int n_ctx) {
     const auto t0 = clk::now();
     auto mp = llama_model_default_params();
     mp.load_mode = LLAMA_LOAD_MODE_NONE;  // WASM では mmap は単なるコピーになるので使わない
+#ifdef GGML_USE_WEBGPU
+    mp.n_gpu_layers = 999;
+#endif
     g.model = llama_model_load_from_file(path, mp);
     if (!g.model) {
         g.error = std::string("failed to load model: ") + path;

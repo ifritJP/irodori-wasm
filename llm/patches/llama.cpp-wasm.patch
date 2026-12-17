@@ -138,3 +138,94 @@ index 034e87d..befec16 100644
      }
  
  #ifdef GGML_USE_OPENMP
+diff --git a/ggml/src/ggml-webgpu/ggml-webgpu.cpp b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
+index 111111111..222222222 100644
+--- a/ggml/src/ggml-webgpu/ggml-webgpu.cpp
++++ b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
+@@ -520,8 +520,8 @@
+ // TODO: these next two functions may want tuning across different platforms and workloads,
+ static uint32_t ggml_backend_webgpu_get_max_inflight_batches() {
+-    return UINT32_MAX;
++    return 16;
+ }
+ 
+ static uint32_t ggml_backend_webgpu_get_command_submit_batch_size() {
+-    return WEBGPU_DEFAULT_COMMAND_SUBMIT_BATCH_SIZE;
++    return 128;
+ }
+@@ -682,6 +682,20 @@ static void ggml_backend_webgpu_buffer_memset(webgpu_global_context & ctx,
+                                               size_t                  size) {
+     std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
+ 
++    if (value == 0 && (offset % 4) == 0 && (size % 4) == 0) {
++        constexpr size_t kClearChunk = 16u * 1024u * 1024u;
++        while (size > 0) {
++            const size_t n = std::min(size, kClearChunk);
++            wgpu::CommandEncoder encoder = ctx->device.CreateCommandEncoder();
++            encoder.ClearBuffer(buf, offset, n);
++            wgpu::CommandBuffer command = encoder.Finish();
++            ctx->queue.Submit(1, &command);
++            ggml_backend_webgpu_wait_queue(ctx);
++            offset += n;
++            size -= n;
++        }
++        return;
++    }
+     const size_t max_bind_size = ctx->capabilities.limits.maxStorageBufferBindingSize;
+     const size_t max_wg_size   = ctx->capabilities.limits.maxComputeInvocationsPerWorkgroup;
+ 
+@@ -4335,8 +4349,23 @@ static void ggml_backend_webgpu_buffer_set_tensor(ggml_backend_buffer_t buffer,
+         data = (const uint8_t *) data + head;
+     }
+ 
+     if (size > 0) {
+-        buf_ctx->global_ctx->queue.WriteBuffer(buf_ctx->buffer, total_offset, data, (size / 4) * 4);
++        // Adreno/Dawn で 788 MiB 分の WriteBuffer が 1 本の Pending CommandBuffer に溜まるのを防ぐため 16 MiB 毎にフラッシュ
++        static size_t pending_write_bytes = 0;
++        constexpr size_t kWriteChunk = 16u * 1024u * 1024u;
++        size_t aligned = (size / 4) * 4;
++        size_t off = 0;
++        while (off < aligned) {
++            const size_t n = std::min(aligned - off, kWriteChunk);
++            buf_ctx->global_ctx->queue.WriteBuffer(buf_ctx->buffer, total_offset + off, (const uint8_t *) data + off, n);
++            off += n;
++            pending_write_bytes += n;
++            if (pending_write_bytes >= kWriteChunk) {
++                buf_ctx->global_ctx->queue.Submit(0, nullptr);
++                ggml_backend_webgpu_wait_queue(buf_ctx->global_ctx);
++                pending_write_bytes = 0;
++            }
++        }
+     }
+ 
+     if (size % 4 != 0) {
+@@ -4656,8 +4685,8 @@ static ggml_backend_buffer_i ggml_backend_webgpu_buffer_interface = {
+     /* .cpy_tensor      = */ NULL,  // TODO: optional, implement this
+     /* .clear           = */ ggml_backend_webgpu_buffer_clear,
+     /* .reset           = */ NULL,  // TODO: optional, think it coordinates with
+-    /* .set_tensor_n    = */ ggml_backend_webgpu_buffer_set_tensor_n,
+-    /* .get_tensor_n    = */ ggml_backend_webgpu_buffer_get_tensor_n,
++    /* .set_tensor_n    = */ NULL,
++    /* .get_tensor_n    = */ NULL,
+     /* .cpy_tensor_n    = */ NULL,
+ };
+ 
+@@ -4698,5 +4727,5 @@ static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_t
+ static size_t ggml_backend_webgpu_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {
+     ggml_backend_webgpu_device_context * dev_ctx =
+         static_cast<ggml_backend_webgpu_device_context *>(buft->device->context);
+-    return dev_ctx->webgpu_global_ctx->capabilities.limits.maxBufferSize;
++    return dev_ctx->webgpu_global_ctx->capabilities.limits.maxStorageBufferBindingSize;
+ }
+@@ -4917,6 +4946,8 @@ static ggml_backend_webgpu_device_context * ggml_backend_webgpu_init_device(wgpu
+     ctx->webgpu_global_ctx->command_submit_batch_size = ggml_backend_webgpu_get_command_submit_batch_size();
+     ctx->webgpu_global_ctx->max_inflight_batches      = ggml_backend_webgpu_get_max_inflight_batches();
+     ctx->webgpu_global_ctx->vendor                    = info.vendor;
+-    ctx->webgpu_global_ctx->capabilities.supports_subgroups =
+-        ctx->webgpu_global_ctx->adapter.HasFeature(wgpu::FeatureName::Subgroups);
++    const bool is_qualcomm = ctx->webgpu_global_ctx->vendor.find("qualcomm") != std::string::npos ||
++                             ctx->webgpu_global_ctx->vendor.find("Qualcomm") != std::string::npos;
++    ctx->webgpu_global_ctx->capabilities.supports_subgroups =
++        !is_qualcomm && ctx->webgpu_global_ctx->adapter.HasFeature(wgpu::FeatureName::Subgroups);
+     // for dot4I8packed
+ 

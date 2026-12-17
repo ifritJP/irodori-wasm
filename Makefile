@@ -1,8 +1,14 @@
 DOCKER_OUT ?= out
+SERVE_HOST ?= localhost
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build-web build-node dist serve clean docker-build docker-verify
+.PHONY: help build-web build-node dist serve serve-https gen-cert clean docker-build docker-verify
+
+CERT_DIR ?= web/certs
+CERT_HOST ?=
+CERT_DAYS ?= 365
+SERVE_PORT ?= 8765
 
 help: ## このヘルプを表示 (既定ターゲット)
 	@echo "使い方: make <ターゲット>"
@@ -30,9 +36,31 @@ dist: build-web ## dist/ を生成 (Docker 内用 / 要 emsdk)
 SERVE_DIR ?= $(DOCKER_OUT)/dist
 
 serve: ## out/dist を http://127.0.0.1:8765/ で配信
-	@echo "配信ディレクトリ: $(SERVE_DIR)  (http://127.0.0.1:8765/ , 拡張用エンジン: http://127.0.0.1:8765/engine.html)"
+	@echo "配信ディレクトリ: $(SERVE_DIR)  (http://$(SERVE_HOST):$(SERVE_PORT)/ , 拡張用エンジン: http://$(SERVE_HOST):$(SERVE_PORT)/engine.html)"
 	@test -f $(SERVE_DIR)/engine.html || { echo "[ERROR] $(SERVE_DIR)/engine.html がありません。先に make docker-build を実行してください" >&2; exit 1; }
-	python3 web/serve.py --dir $(SERVE_DIR) --host 127.0.0.1 --port 8765
+	python3 web/serve.py --dir $(SERVE_DIR) --host $(SERVE_HOST) --port $(SERVE_PORT)
+
+gen-cert: ## HTTPS 開発用の自己署名証明書と秘密鍵を $(CERT_DIR)/ に生成 (CERT_HOST=192.168.x.x で指定可)
+	@mkdir -p $(CERT_DIR)
+	@HOST_VAL="$(CERT_HOST)"; \
+	if [ -z "$$HOST_VAL" ]; then HOST_VAL=$$(hostname -I 2>/dev/null | awk '{print $$1}'); fi; \
+	SAN="DNS:localhost,IP:127.0.0.1"; \
+	if [ -n "$$HOST_VAL" ] && [ "$$HOST_VAL" != "127.0.0.1" ] && [ "$$HOST_VAL" != "localhost" ]; then \
+		if echo "$$HOST_VAL" | grep -Eq '^[0-9]+(\.[0-9]+){3}$$'; then SAN="$$SAN,IP:$$HOST_VAL"; else SAN="$$SAN,DNS:$$HOST_VAL"; fi; \
+	fi; \
+	echo "SAN: $$SAN"; \
+	openssl req -x509 -newkey rsa:2048 -nodes \
+		-keyout "$(CERT_DIR)/key.pem" -out "$(CERT_DIR)/cert.pem" \
+		-days "$(CERT_DAYS)" -subj "/CN=irodori-local" \
+		-addext "subjectAltName=$$SAN" 2>/dev/null; \
+	chmod 600 "$(CERT_DIR)/key.pem"; \
+	echo "生成完了: $(CERT_DIR)/cert.pem , $(CERT_DIR)/key.pem"
+
+serve-https: ## out/dist を HTTPS で配信 ($(CERT_DIR)/{cert,key}.pem を使用。無ければ先に make gen-cert)
+	@test -f $(SERVE_DIR)/engine.html || { echo "[ERROR] $(SERVE_DIR)/engine.html がありません。先に make docker-build を実行してください" >&2; exit 1; }
+	@test -f $(CERT_DIR)/cert.pem && test -f $(CERT_DIR)/key.pem || { echo "[ERROR] $(CERT_DIR)/{cert,key}.pem がありません。先に make gen-cert を実行してください" >&2; exit 1; }
+	@echo "HTTPS 配信: https://$(SERVE_HOST):$(SERVE_PORT)/engine.html (cert=$(CERT_DIR)/cert.pem)"
+	python3 web/serve.py --dir $(SERVE_DIR) --host $(SERVE_HOST) --port $(SERVE_PORT) --cert $(CERT_DIR)/cert.pem --key $(CERT_DIR)/key.pem
 
 # --- Docker 再現ビルド (ホストに emsdk 不要) ---
 # 成果物: $(DOCKER_OUT)/wasm/irodori_web.{js,wasm}, dist/, SHA256SUMS, BUILD_INFO.txt

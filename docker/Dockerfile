@@ -27,7 +27,9 @@ COPY llm /src/llm
 RUN git apply /src/llm/patches/llama.cpp-wasm.patch \
  && emcmake cmake -S /src/llm -B /build-llm -DLLAMA_DIR=/llama.cpp -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm32 >/dev/null \
  && cmake --build /build-llm --target lfm_web -j \
- && ls -la /build-llm/lfm_web.*
+ && emcmake cmake -S /src/llm -B /build-llm-gpu -DLLAMA_DIR=/llama.cpp -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm32 -DLFM_WEBGPU=ON >/dev/null \
+ && cmake --build /build-llm-gpu --target lfm_web_gpu -j \
+ && ls -la /build-llm/lfm_web.* /build-llm-gpu/lfm_web_gpu.*
 
 # ---- irodori (TTS) 本体・Web 一式・拡張 ----
 FROM ${EMSDK_IMAGE} AS build
@@ -44,10 +46,10 @@ COPY src ./src
 COPY wasm ./wasm
 COPY web ./web
 COPY llm ./llm
-COPY --from=llm /build-llm/lfm_web.js /build-llm/lfm_web.wasm ./build-llm/
+COPY --from=llm /build-llm/lfm_web.js /build-llm/lfm_web.wasm /build-llm-gpu/lfm_web_gpu.js /build-llm-gpu/lfm_web_gpu.wasm ./build-llm/
 RUN make dist CMAKE=$(command -v cmake) \
  && mkdir -p /out/wasm \
- && cp build-web/irodori_web.js build-web/irodori_web.wasm build-llm/lfm_web.js build-llm/lfm_web.wasm /out/wasm/ \
+ && cp build-web/irodori_web.js build-web/irodori_web.wasm build-llm/lfm_web.js build-llm/lfm_web.wasm build-llm/lfm_web_gpu.js build-llm/lfm_web_gpu.wasm /out/wasm/ \
  && cp -a dist /out/dist \
  && cp LICENSE NOTICE.txt /out/ \
  && cd /out \

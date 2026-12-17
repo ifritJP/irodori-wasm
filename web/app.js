@@ -39,6 +39,9 @@ const seedInput = $("seed-input");
 const stepsInput = $("steps-input");
 const btnSynth = $("btn-synth");
 const btnDownload = $("btn-download");
+const useWebGpuEl = $("use-webgpu");
+const useWebGpuLabel = $("use-webgpu-label");
+const WEBGPU_STORE_KEY = "irodori.useWebGpu";
 const metricsWrap = $("metrics-wrap");
 const audioPlayer = $("audio-player");
 const synthStatus = $("synth-status");
@@ -86,11 +89,25 @@ function checkEnvironment() {
   const coi = window.crossOriginIsolated === true;
   const sab = typeof SharedArrayBuffer !== "undefined";
   const opfs = !!(navigator.storage && navigator.storage.getDirectory);
+  const webgpu = typeof navigator !== "undefined" && !!navigator.gpu;
   const cores = navigator.hardwareConcurrency || 4;
   addBadge(`COOP/COEP (crossOriginIsolated=${coi})`, coi);
   addBadge(`SharedArrayBuffer`, sab);
   addBadge(`OPFS ブラウザストレージ`, opfs);
+  addBadge(`WebGPU (GPU 高速化)`, webgpu);
   addBadge(`論理コア数: ${cores}`, true);
+
+  if (useWebGpuEl) {
+    if (!webgpu) {
+      useWebGpuEl.checked = false;
+      useWebGpuEl.disabled = true;
+      if (useWebGpuLabel) useWebGpuLabel.textContent = "WebGPU (GPU) で音声デコード (codec) を高速化（このブラウザは非対応）";
+    } else {
+      let saved = null;
+      try { saved = localStorage.getItem(WEBGPU_STORE_KEY); } catch {}
+      useWebGpuEl.checked = saved === null ? true : saved !== "0";
+    }
+  }
 
   threadsEl.value = String(Math.min(cores, 12));
   if (!coi || !sab) {
@@ -449,6 +466,7 @@ function startOpfsLoad(skipConfirm = false) {
       localVoiceFile: vc.localVoiceFile,
       precision: precisionEl.value,
       threads,
+      useWebGpu: useWebGpuEl ? !!useWebGpuEl.checked : true,
     });
   } catch (e) {
     modelStatus.className = "status-box err";
@@ -457,6 +475,16 @@ function startOpfsLoad(skipConfirm = false) {
 }
 
 btnLoadOpfs.addEventListener("click", () => startOpfsLoad(false));
+
+if (useWebGpuEl) {
+  useWebGpuEl.addEventListener("change", () => {
+    const enabled = !!useWebGpuEl.checked;
+    try { localStorage.setItem(WEBGPU_STORE_KEY, enabled ? "1" : "0"); } catch {}
+    if (worker && !isBusy) {
+      worker.postMessage({ type: "set_webgpu", useWebGpu: enabled });
+    }
+  });
+}
 
 btnClearOpfs.addEventListener("click", () => {
   const spec = currentModelSpec();
@@ -500,6 +528,7 @@ btnLoadLocal.addEventListener("click", () => {
       localVoiceFile: vc.localVoiceFile,
       precision: precisionEl.value,
       threads,
+      useWebGpu: useWebGpuEl ? !!useWebGpuEl.checked : true,
     });
   } catch (e) {
     modelStatus.className = "status-box err";
