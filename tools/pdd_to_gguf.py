@@ -98,6 +98,8 @@ def main():
     for k, (v, vt) in replace.items():
         w.add_key_value(k, v, vt)
     w.add_key_value("irodori-tts.pdd.steps", steps, V.UINT32)
+    # irodori-cpu 0.2.0 / speech.cpp read the cosine grid's intervals from here.
+    w.add_key_value("irodori-tts.sampler.pdd_intervals", 128, V.UINT32)
     w.add_key_value("irodori-tts.pdd.source", f"dena-ai/Irodori-TTS-v5-Small-PDD-{steps}step (MIT)", V.STRING)
 
     data = {}

@@ -2,6 +2,7 @@
 // Worker 内で OPFS / fetch ストリームから直接 WASM ヒープへモデルを読み込み、
 // MEMFS への 1.65 GB 複製を回避しつつ音声合成を行う。
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -36,8 +37,11 @@ struct State {
     double last_audio_seconds = 0.0;
     std::string last_stats_json;
     std::string codec_meta_json;
+    std::string codec_meta_decoder;  // the decoder codec_meta_json describes
     std::string last_kernel_info;
     std::string last_error;
+    std::string decoder = kOwnDecoder;  // codec_decoder: "original", "w768-48k" or "w384-48k" (PDD files)
+    std::string decoders_json;
     double load_seconds = 0.0;
 };
 
@@ -88,6 +92,7 @@ void irodori_destroy() {
     g_state.codec_meta_json.clear();
     g_state.last_kernel_info.clear();
     g_state.last_error.clear();
+    g_state.decoders_json.clear();
     g_state.load_seconds = 0.0;
 }
 
@@ -105,7 +110,8 @@ int irodori_init(void * model_buf, size_t model_size, const char * precision_str
             unsetenv("IRODORI_WASM_EXACT");
         }
         const char * why = nullptr;
-        g_state.kernels = select_kernels(parse_precision(prec), &why);
+        const Precisions precisions = parse_precisions(prec);
+        g_state.kernels = kernels_at(select_kernels(precisions, &why), precisions.dit, precisions.attention);
         char info_buf[256];
         std::snprintf(info_buf, sizeof info_buf, "%s (%s), %s, %d threads",
                       g_state.kernels.name, why ? why : "", precision_name(g_state.kernels.precision), threads());
@@ -114,8 +120,11 @@ int irodori_init(void * model_buf, size_t model_size, const char * precision_str
 
         const auto t0 = std::chrono::steady_clock::now();
         g_state.model = std::make_unique<Gguf>(model_buf, model_size, "model.gguf", /*owned=*/true);
-        g_state.synth = std::make_unique<Synthesizer>(*g_state.model, g_state.kernels);
+        g_state.synth = std::make_unique<Synthesizer>(*g_state.model, g_state.kernels, precisions);
         g_state.options = std::make_unique<Options>(*g_state.model, *g_state.synth);
+        // The decoder chosen before a model change carries over when the new file holds it.
+        const std::vector<std::string> & decoders = g_state.synth->decoders();
+        if (std::find(decoders.begin(), decoders.end(), g_state.decoder) == decoders.end()) g_state.decoder = kOwnDecoder;
         g_state.load_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::fprintf(stderr, "[irodori-web] model initialized in %.2f s\n", g_state.load_seconds);
         return 0;
@@ -140,12 +149,46 @@ int irodori_has_caption() {
 
 EMSCRIPTEN_KEEPALIVE
 int irodori_is_meanflow() {
-    return (g_state.synth && g_state.synth->meanflow()) ? 1 : 0;
+    return (g_state.synth && !g_state.synth->guided() && !g_state.synth->fixed_steps()) ? 1 : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE
 int irodori_is_pdd() {
-    return (g_state.synth && g_state.synth->pdd()) ? 1 : 0;
+    return (g_state.synth && g_state.synth->fixed_steps()) ? 1 : 0;
+}
+
+// The codec's decoders this model file holds, its own ("original") first, as a JSON array; PDD files also hold DeNA's
+// distilled w768-48k and w384-48k.
+EMSCRIPTEN_KEEPALIVE
+const char * irodori_codec_decoders_json() {
+    if (!g_state.synth) return "[]";
+    if (g_state.decoders_json.empty()) {
+        std::string j = "[";
+        for (const std::string & d : g_state.synth->decoders()) j += (j.size() > 1 ? ",\"" : "\"") + d + "\"";
+        g_state.decoders_json = j + "]";
+    }
+    return g_state.decoders_json.c_str();
+}
+
+// codec_decoder for the next requests; an empty name or "original" is the codec's own. 0, or -1 for a decoder the
+// loaded file does not hold.
+EMSCRIPTEN_KEEPALIVE
+int irodori_set_codec_decoder(const char * name) {
+    const std::string d = name && name[0] ? name : kOwnDecoder;
+    if (g_state.synth) {
+        const std::vector<std::string> & decoders = g_state.synth->decoders();
+        if (std::find(decoders.begin(), decoders.end(), d) == decoders.end()) {
+            set_error("このモデルには codec decoder " + d + " がありません（蒸留 decoder は公式の PDD GGUF のみ）");
+            return -1;
+        }
+    }
+    g_state.decoder = d;
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char * irodori_codec_decoder() {
+    return g_state.decoder.c_str();
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -211,6 +254,7 @@ int irodori_synthesize(const char * text, const char * style, const char * voice
         if (steps > 0) {
             vals["steps"] = (double) steps;
         }
+        if (g_state.decoder != kOwnDecoder) vals["codec_decoder"] = g_state.decoder;
         Request req = g_state.options->request(text, vals, (uint64_t) seed);
         req.seed = (uint64_t) seed;
 
@@ -231,9 +275,9 @@ int irodori_synthesize(const char * text, const char * style, const char * voice
         g_state.last_audio_seconds = audio;
         char json_buf[512];
         std::snprintf(json_buf, sizeof json_buf,
-                      "{\"audio\":%.3f,\"took\":%.3f,\"rtfx\":%.3f,\"text\":%.3f,\"sampling\":%.3f,\"codec\":%.3f,\"sample_rate\":%d,\"samples\":%zu}",
+                      "{\"audio\":%.3f,\"took\":%.3f,\"rtfx\":%.3f,\"text\":%.3f,\"sampling\":%.3f,\"codec\":%.3f,\"sample_rate\":%d,\"samples\":%zu,\"codec_decoder\":\"%s\"}",
                       audio, took, rtfx, res.text_seconds, res.sampling_seconds, res.codec_seconds,
-                      sr, g_state.last_samples.size());
+                      sr, g_state.last_samples.size(), g_state.decoder.c_str());
         g_state.last_stats_json = json_buf;
         std::fprintf(stderr, "[irodori-web] synth done: %s\n", json_buf);
         return 0;
@@ -295,6 +339,7 @@ int irodori_synthesize_latent(const char * text, const char * style, const char 
             vals["voice_caption"] = std::string(voice_caption);
         }
         if (steps > 0) vals["steps"] = (double) steps;
+        if (g_state.decoder != kOwnDecoder) vals["codec_decoder"] = g_state.decoder;
         Request req = g_state.options->request(text, vals, (uint64_t) seed);
         req.seed = (uint64_t) seed;
 
@@ -302,7 +347,7 @@ int irodori_synthesize_latent(const char * text, const char * style, const char 
         const Voice & active_voice = use_voice_design ? empty_voice : g_state.voice;
 
         const auto t0 = std::chrono::steady_clock::now();
-        Synthesizer::Result res = g_state.synth->synthesize(req, active_voice, /*run_codec=*/false);
+        Synthesizer::Result res = g_state.synth->synthesize(req, active_voice, nullptr, /*run_codec=*/false);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         const int sr = g_state.synth->sample_rate();
         const double audio = (double) res.target_samples / (double) sr;
@@ -352,7 +397,7 @@ int irodori_decode_cpu() {
             set_error("decode latent is empty");
             return -1;
         }
-        g_state.last_samples = g_state.synth->decode_codec(g_state.last_decode_latent);
+        g_state.last_samples = g_state.synth->decode_codec(g_state.last_decode_latent, g_state.decoder);
         if (g_state.last_target_samples > 0 && (size_t) g_state.last_target_samples < g_state.last_samples.size()) {
             g_state.last_samples.resize((size_t) g_state.last_target_samples);
         }
@@ -363,7 +408,8 @@ int irodori_decode_cpu() {
     }
 }
 
-// codec.dec.* の全テンソルメタ情報（型・形状・WASM メモリポインタ・バイト数）を JSON で返す
+// 選択中の codec decoder の全テンソルメタ情報（型・形状・WASM メモリポインタ・バイト数）を JSON で返す。
+// 蒸留 decoder（codec.distilled.<name>.*）は同じ構造でチャンネルが少ないだけなので、codec.dec.* の名前に付け替えて返す。
 EMSCRIPTEN_KEEPALIVE
 const char * irodori_codec_meta_json() {
     try {
@@ -371,7 +417,8 @@ const char * irodori_codec_meta_json() {
             set_error("model is not initialized");
             return "";
         }
-        if (!g_state.codec_meta_json.empty()) return g_state.codec_meta_json.c_str();
+        if (!g_state.codec_meta_json.empty() && g_state.codec_meta_decoder == g_state.decoder) return g_state.codec_meta_json.c_str();
+        const std::string prefix = g_state.decoder == kOwnDecoder ? "codec.dec." : "codec.distilled." + g_state.decoder + ".";
         const Gguf & m = *g_state.model;
         const int latent_dim = (int) m.u64("irodori-tts.latent_dim");
         const int hop = (int) m.u64("irodori-tts.codec.hop_length");
@@ -380,6 +427,7 @@ const char * irodori_codec_meta_json() {
         std::string j = "{\"latent_dim\":" + std::to_string(latent_dim) +
                         ",\"hop_length\":" + std::to_string(hop) +
                         ",\"sample_rate\":" + std::to_string(sr) +
+                        ",\"decoder\":\"" + g_state.decoder + "\"" +
                         ",\"rates\":[";
         for (size_t i = 0; i < rates.size(); i++) {
             if (i > 0) j += ",";
@@ -388,8 +436,8 @@ const char * irodori_codec_meta_json() {
         j += "],\"tensors\":{";
         bool first = true;
         for (const auto & kv : m.tensors()) {
-            const std::string & name = kv.first;
-            if (name.rfind("codec.dec.", 0) != 0) continue;
+            if (kv.first.rfind(prefix, 0) != 0) continue;
+            const std::string name = "codec.dec." + kv.first.substr(prefix.size());
             const Tensor & t = kv.second;
             const char * tname = t.type == DType::F32 ? "F32" : t.type == DType::F16 ? "F16" : t.type == DType::Q8_0 ? "Q8_0" : "OTHER";
             if (!first) j += ",";
@@ -404,6 +452,7 @@ const char * irodori_codec_meta_json() {
         }
         j += "}}";
         g_state.codec_meta_json = std::move(j);
+        g_state.codec_meta_decoder = g_state.decoder;
         return g_state.codec_meta_json.c_str();
     } catch (const std::exception & e) {
         set_error(e.what());

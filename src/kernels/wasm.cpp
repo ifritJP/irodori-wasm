@@ -20,6 +20,7 @@
 #include "gguf.h"
 #include "kernels.h"
 #include "numeric.h"
+#include "kernels/spectral.h"
 #include "parallel.h"
 
 namespace irodori {
@@ -27,6 +28,22 @@ namespace {
 
 constexpr int64_t kQ8Bytes = 34;
 int64_t blocks(int64_t in) { return (in + kBlock - 1) / kBlock; }
+
+// n values of a block of 32 as int8 and their scale, zeros past n (0.1.2's numeric.h; the WASM products keep a scale
+// for each block of 32 inputs).
+inline float quantize_block(const float * v, int64_t n, int8_t * q) {
+    float most = 0;
+    for (int64_t i = 0; i < n; i++) most = std::fmax(most, std::fabs(v[i]));
+    const float inverse = most > 0 ? 127.0f / most : 0.0f;
+    for (int64_t i = 0; i < kBlock; i++) q[i] = i < n ? (int8_t) std::nearbyint(v[i] * inverse) : (int8_t) 0;
+    return most / 127.0f;
+}
+
+Pages<uint8_t> zeroed_pages(size_t n) {
+    Pages<uint8_t> p = allocate_pages<uint8_t>(n);
+    std::memset(p.get(), 0, n);
+    return p;
+}
 
 // int8 products, fast (default): weights repacked so that each 32-bit lane is an output channel holding four inputs,
 // summed by i32x4.relaxed_dot_i8x16_i7x16_add (vpdpbusd where the CPU has AVX-VNNI). Its second operand must be 7-bit,
@@ -53,6 +70,8 @@ inline v128_t half4(const uint16_t * h) {
 // ─── packing ────────────────────────────────────────────────────────────────
 
 void pack(const Source & w, Format format, Packed & p) {
+    // A once-per-sentence Q8_0 weight (Format::Q8_0) is read in place as the f32 products read Q8_0 blocks.
+    if (format == Format::Q8_0) format = Format::F16;
     p.format = format;
     p.in = w.in;
     p.out = w.out;
@@ -65,7 +84,7 @@ void pack(const Source & w, Format format, Packed & p) {
         // [tap][group][block][channel]; channels past `out` zero.
         p.src = DType::BF16;  // marks the lane layout
         const int64_t groups = (w.out + kLane - 1) / kLane;
-        p.store.assign((size_t) (w.k * groups * nb * kBlock * kLane), 0);
+        p.store = zeroed_pages((size_t) (w.k * groups * nb * kBlock * kLane));
         p.scales.assign((size_t) (w.k * groups * nb * kLane), 0.0f);
         p.sums.assign(p.scales.size(), 0);
         parallel_for(w.k * groups, [&](int64_t job) {
@@ -91,7 +110,7 @@ void pack(const Source & w, Format format, Packed & p) {
                         scale = quantize_block(row.data() + j * kBlock, std::min(kBlock, w.in - j * kBlock), q);
                     }
                     const size_t block = (size_t) ((tap * groups + g) * nb + j);
-                    int8_t * panel = reinterpret_cast<int8_t *>(p.store.data()) + block * kBlock * kLane;
+                    int8_t * panel = reinterpret_cast<int8_t *>(p.store.get()) + block * kBlock * kLane;
                     int32_t sum = 0;
                     for (int64_t i = 0; i < kBlock; i++) sum += q[i];
                     for (int64_t i = 0; i < kBlock; i += 4) std::memcpy(panel + (i / 4 * kLane + o % kLane) * 4, q + i, 4);
@@ -100,7 +119,7 @@ void pack(const Source & w, Format format, Packed & p) {
                 }
             }
         });
-        p.values = p.store.data();
+        p.values = p.store.get();
         return;
     }
     if (w.type == DType::Q8_0) {
@@ -120,7 +139,7 @@ void pack(const Source & w, Format format, Packed & p) {
     }
     // Int8 from F32 or F16: quantized as the plain kernels quantize it.
     p.src = DType::F32;  // marks the copied layout (32-byte blocks with float scales)
-    p.store.resize((size_t) (rows * nb * kBlock));
+    p.store = zeroed_pages((size_t) (rows * nb * kBlock));
     p.scales.resize((size_t) (rows * nb));
     parallel_for(rows, [&](int64_t r) {
         std::vector<float> row((size_t) w.in);
@@ -129,12 +148,12 @@ void pack(const Source & w, Format format, Packed & p) {
             row[(size_t) i] = w.type == DType::F32 ? static_cast<const float *>(w.data)[at + i]
                                                    : f16_to_f32(static_cast<const uint16_t *>(w.data)[at + i]);
         }
-        int8_t * dst = reinterpret_cast<int8_t *>(p.store.data()) + r * nb * kBlock;
+        int8_t * dst = reinterpret_cast<int8_t *>(p.store.get()) + r * nb * kBlock;
         for (int64_t j = 0; j < nb; j++) {
             p.scales[(size_t) (r * nb + j)] = quantize_block(row.data() + j * kBlock, std::min(kBlock, w.in - j * kBlock), dst + j * kBlock);
         }
     });
-    p.values = p.store.data();
+    p.values = p.store.get();
 }
 
 // ─── snake ──────────────────────────────────────────────────────────────────
@@ -738,8 +757,10 @@ inline float dot4(const float * a, const float * b, int64_t n) {
     return r;
 }
 
-void attention(const float * q, int64_t n_q, const float * k, const float * v, int64_t n_kv, int64_t heads, int64_t head_dim, float scale, float * y) {
+void attention(const float * q, int64_t n_q, const KvSegment * segs, int n_segs, int64_t heads, int64_t head_dim, float scale, float * y) {
     const int64_t width = heads * head_dim;
+    int64_t n_kv = 0;
+    for (int s = 0; s < n_segs; s++) n_kv += segs[s].len;
     constexpr int64_t kRowsPerJob = 8;
     const int64_t chunks = (n_q + kRowsPerJob - 1) / kRowsPerJob;
     parallel_for(heads * chunks, [&](int64_t job) {
@@ -748,9 +769,15 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
         for (int64_t r = c * kRowsPerJob; r < std::min(n_q, (c + 1) * kRowsPerJob); r++) {
             const float * qr = q + r * width + h * head_dim;
             float most = -INFINITY;
-            for (int64_t j = 0; j < n_kv; j++) {
-                w[(size_t) j] = dot4(qr, k + j * width + h * head_dim, head_dim) * scale;
-                most = std::max(most, w[(size_t) j]);
+            int64_t pos = 0;
+            // A segment's scale multiplies its keys and values (the speaker's, as the official code scales them).
+            for (int s = 0; s < n_segs; s++) {
+                const KvSegment & seg = segs[s];
+                const float ks = seg.scale * scale;
+                for (int64_t j = 0; j < seg.len; j++, pos++) {
+                    w[(size_t) pos] = dot4(qr, seg.k + j * width + h * head_dim, head_dim) * ks;
+                    most = std::max(most, w[(size_t) pos]);
+                }
             }
             double sum = 0;
             for (int64_t j = 0; j < n_kv; j++) sum += (w[(size_t) j] = std::exp(w[(size_t) j] - most));
@@ -758,13 +785,17 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
             float * yr = y + r * width + h * head_dim;
             const int64_t d4 = head_dim / 4 * 4;
             for (int64_t e = 0; e < head_dim; e++) yr[e] = 0;
-            for (int64_t j = 0; j < n_kv; j++) {
-                const float * vj = v + j * width + h * head_dim;
-                const float wj = w[(size_t) j] * inv;
-                const v128_t ws = wasm_f32x4_splat(wj);
-                int64_t e = 0;
-                for (; e < d4; e += 4) wasm_v128_store(yr + e, wasm_f32x4_add(wasm_v128_load(yr + e), wasm_f32x4_mul(ws, wasm_v128_load(vj + e))));
-                for (; e < head_dim; e++) yr[e] += wj * vj[e];
+            pos = 0;
+            for (int s = 0; s < n_segs; s++) {
+                const KvSegment & seg = segs[s];
+                for (int64_t j = 0; j < seg.len; j++, pos++) {
+                    const float * vj = seg.v + j * width + h * head_dim;
+                    const float wj = w[(size_t) pos] * inv * seg.scale;
+                    const v128_t ws = wasm_f32x4_splat(wj);
+                    int64_t e = 0;
+                    for (; e < d4; e += 4) wasm_v128_store(yr + e, wasm_f32x4_add(wasm_v128_load(yr + e), wasm_f32x4_mul(ws, wasm_v128_load(vj + e))));
+                    for (; e < head_dim; e++) yr[e] += wj * vj[e];
+                }
             }
         }
     });
@@ -782,13 +813,156 @@ void sigmoid_gate(float * y, const float * g, int64_t n) {
     });
 }
 
+// ─── composite operations of 0.2.0's kernel table, on the products above ─────
+
+// spectral::Fft's operations on one value.
+struct Scalar {
+    using V = float;
+    static float add(float a, float b) { return a + b; }
+    static float sub(float a, float b) { return a - b; }
+    static float mul(float a, float b) { return a * b; }
+    static float fmadd(float a, float b, float c) { return std::fma(a, b, c); }
+    static float fmsub(float a, float b, float c) { return std::fma(a, b, -c); }
+    static float neg(float a) { return -a; }
+    static float set(float v) { return v; }
+};
+
+// conv1d of width 7 through the DFT (kernels/spectral.h): each block's spectrum, one product a bin over all the blocks
+// of a dilation's phase at once, here a linear layer on the WASM products, and back.
+void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y) {
+    using namespace spectral;
+    using Fft = spectral::Fft<Scalar>;
+    const int64_t c = bins[0].in, d = dilation;
+    if (bins[1].in != 2 * c || bins[1].out != c) throw std::logic_error("a spectral convolution's bins do not fit its channels");
+    const Blocks blocks{t, d};
+    for (int64_t p = 0; p < d; p++) {
+        const int64_t frames = blocks.frames(p);
+        if (frames <= 0) continue;
+        const int64_t nblk = (frames + kStep - 1) / kStep;
+        // Bin b's rows: a real bin's [Ur] for each block; a complex bin's [Ur, -Ui] and [Ui, Ur] for each block.
+        std::vector<std::vector<float>> in(kBins), out(kBins);
+        for (int b = 0; b < kBins; b++) {
+            in[(size_t) b].assign((size_t) (is_real(b) ? nblk * c : 2 * nblk * 2 * c), 0.0f);
+            out[(size_t) b].resize((size_t) ((is_real(b) ? 1 : 2) * nblk * c));
+        }
+        parallel_for(nblk, [&](int64_t blk) {
+            const int64_t s0 = blk * kStep;
+            for (int64_t ch = 0; ch < c; ch++) {
+                float u[kSize], ur[kBins], ui[kBins];
+                for (int n = 0; n < kSize; n++) {
+                    const int64_t s = s0 - kReach + n;
+                    u[n] = s >= 0 && s < frames ? x[(s * d + p) * c + ch] : 0.0f;
+                }
+                Fft::forward(u, ur, ui);
+                for (int b = 0; b < kBins; b++) {
+                    float * rows = in[(size_t) b].data();
+                    if (is_real(b)) {
+                        rows[blk * c + ch] = ur[b];
+                    } else {
+                        float * r0 = rows + (2 * blk) * 2 * c, * r1 = r0 + 2 * c;
+                        r0[ch] = ur[b];
+                        r0[c + ch] = -ui[b];
+                        r1[ch] = ui[b];
+                        r1[c + ch] = ur[b];
+                    }
+                }
+            }
+        });
+        for (int b = 0; b < kBins; b++) {
+            conv1d(in[(size_t) b].data(), (is_real(b) ? 1 : 2) * nblk, bins[b], nullptr, 1, out[(size_t) b].data());
+        }
+        parallel_for(nblk, [&](int64_t blk) {
+            const int64_t s0 = blk * kStep, outputs = std::min<int64_t>(kStep, frames - s0);
+            for (int64_t ch = 0; ch < c; ch++) {
+                float br[kBins], bi[kBins], v[kSize];
+                for (int b = 0; b < kBins; b++) {
+                    const float * o = out[(size_t) b].data();
+                    br[b] = is_real(b) ? o[blk * c + ch] : o[(2 * blk) * c + ch];
+                    bi[b] = is_real(b) ? 0.0f : o[(2 * blk + 1) * c + ch];
+                }
+                Fft::inverse(br, bi, v);
+                for (int64_t m = 0; m < outputs; m++) y[((s0 + m) * d + p) * c + ch] = v[m] + bias[ch];
+            }
+        });
+    }
+}
+
+void rms_norm_modulate_rows(const float * x, int64_t rows, int64_t dim, float eps, const float * shift, const float * scale, float * y) {
+    parallel_for(rows, [&](int64_t r) {
+        const float * xr = x + r * dim;
+        float * yr = y + r * dim;
+        double ss = 0;
+        for (int64_t i = 0; i < dim; i++) ss += (double) xr[i] * xr[i];
+        const float inv = 1.0f / std::sqrt((float) (ss / (double) dim) + eps);
+        for (int64_t i = 0; i < dim; i++) yr[i] = (xr[i] * inv) * (scale[i] + 1.0f) + shift[i];
+    });
+}
+
+void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work) {
+    if (n <= 0) return;
+    const float * src = x;
+    std::vector<float> tmp;
+    if (mod) {
+        const int64_t in = outs[0].w->in;
+        if (!work) {
+            tmp.resize((size_t) (t * in));
+            work = tmp.data();
+        }
+        rms_norm_modulate_rows(x, t, in, mod->eps, mod->shift, mod->scale, work);
+        src = work;
+    }
+    for (int i = 0; i < n; i++) conv1d(src, t, *outs[i].w, outs[i].bias, 1, outs[i].y);
+}
+
+float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) {
+    std::vector<float> h, a;
+    for (int j = 0; j < n; j++) {
+        const ResidualUnit & u = us[j];
+        h.resize((size_t) (t * u.conv2->in));
+        a.resize((size_t) (t * u.conv2->out));
+        if (u.spectrum) {
+            snake(x, work, t, u.conv2->in, u.snake1.alpha, u.snake1.inv_alpha);
+            conv1d_spectral(work, t, u.spectrum, u.bias1, u.dilation, h.data());
+        } else {
+            snake_conv1d(x, t, u.snake1, work, *u.conv1, u.bias1, u.dilation, h.data());
+        }
+        snake_conv1d(h.data(), t, u.snake2, h.data(), *u.conv2, u.bias2, 1, a.data());
+        const int64_t total = (int64_t) a.size();
+        parallel_for((total + 16383) / 16384, [&](int64_t c) {
+            for (int64_t i = c * 16384; i < std::min(total, (c + 1) * 16384); i++) x[i] += a[(size_t) i];
+        });
+    }
+    return x;
+}
+
 }  // namespace
 
 const Kernels & wasm_kernels() {
     const char * exact = std::getenv("IRODORI_WASM_EXACT");
     g_exact_int8 = exact && *exact && *exact != '0';
-    static const Kernels k{"wasm-simd128", Precision::F32, pack, conv1d, conv_transpose, snake, snake_conv1d,
-                           snake_conv_transpose, attention, swiglu, sigmoid_gate};
+    // The norms and activations the WASM set does not write are plain's; every operation on a packed weight is the
+    // WASM set's, whose layout plain's would not read. upsample stays null, so the codec upsamples by
+    // snake_conv_transpose.
+    static const Kernels k = [] {
+        Kernels w = plain_kernels();
+        w.name = "wasm-simd128";
+        w.pack = pack;
+        w.conv1d = conv1d;
+        w.conv1d_spectral = conv1d_spectral;
+        w.linear_group = linear_group;
+        w.conv_transpose = conv_transpose;
+        w.snake = snake;
+        w.snake_conv1d = snake_conv1d;
+        w.snake_conv_transpose = snake_conv_transpose;
+        w.upsample = nullptr;
+        w.residual_units = residual_units;
+        w.attention = attention;
+        w.swiglu = swiglu;
+        w.sigmoid_gate = sigmoid_gate;
+        w.release_scratch = nullptr;
+        w.attention_bf16 = nullptr;
+        return w;
+    }();
     return k;
 }
 

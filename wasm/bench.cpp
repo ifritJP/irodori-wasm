@@ -31,11 +31,12 @@ int main(int argc, char ** argv) {
             setenv("IRODORI_WASM_EXACT", "1", 1);
             prec = "int8";
         }
-        const Kernels kernels = select_kernels(parse_precision(prec), &why);
+        const Precisions precisions = parse_precisions(prec);
+        const Kernels kernels = kernels_at(select_kernels(precisions, &why), precisions.dit, precisions.attention);
         std::fprintf(stderr, "kernels: %s (%s), %s, %d threads\n", kernels.name, why, precision_name(kernels.precision), threads());
         const auto t0 = std::chrono::steady_clock::now();
         const Gguf model(model_path);
-        Synthesizer synth(model, kernels);
+        Synthesizer synth(model, kernels, precisions);
         const Options options(model, synth);
         const Voice voice = voice_path == "none" ? Voice{} : synth.load_voice(voice_path);
         const double load = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -46,7 +47,10 @@ int main(int argc, char ** argv) {
         while (std::getline(in, line)) {
             if (line.empty()) continue;
             const auto s0 = std::chrono::steady_clock::now();
-            const Request r = options.request(line, {}, (uint64_t) n);
+            // IRODORI_CODEC_DECODER chooses the codec's decoder (original, w768-48k or w384-48k in a PDD file).
+            Values values;
+            if (const char * d = std::getenv("IRODORI_CODEC_DECODER"); d && *d) values["codec_decoder"] = std::string(d);
+            const Request r = options.request(line, values, (uint64_t) n);
             Request rr = r;
             rr.seed = (uint64_t) n;
             const Synthesizer::Result res = synth.synthesize(rr, voice);

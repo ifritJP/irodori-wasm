@@ -1,6 +1,6 @@
 # irodori-cpu の WASM 版。emcmake cmake -B build-wasm && cmake --build build-wasm -j
 cmake_minimum_required(VERSION 3.20)
-project(irodori-wasm VERSION 0.1.2 LANGUAGES CXX)
+project(irodori-wasm VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,6 +24,7 @@ add_library(irodori STATIC
     src/text-normalizer.cpp src/tokenizer.cpp src/text-encoder.cpp src/sampler.cpp src/options.cpp src/synthesizer.cpp
     src/json.cpp src/stages.cpp src/wav.cpp src/resample.cpp src/loudness.cpp src/encoder.cpp src/voice-file.cpp
     src/parallel.cpp src/kernels/dispatch.cpp src/kernels/plain.cpp
+    src/codec-conv.cpp src/sentences.cpp src/speaking.cpp src/cores.cpp src/pages.cpp src/kernels/plain-upsample.cpp
 )
 if(IRODORI_WASM_SIMD)
     target_sources(irodori PRIVATE src/kernels/wasm.cpp)

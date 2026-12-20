@@ -13,6 +13,11 @@ namespace irodori {
 
 namespace {
 
+uintptr_t page_size() {
+    static const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+    return page;
+}
+
 enum : uint32_t {
     kU8 = 0, kI8, kU16, kI16, kU32, kI32, kF32, kBool, kString, kArray, kU64, kI64, kF64,
 };
@@ -38,10 +43,11 @@ public:
     }
 
     size_t at() const { return at_; }
+    size_t left() const { return n_ - at_; }
 
 private:
     void need(size_t n) const {
-        if (at_ + n > n_) throw std::runtime_error(path_ + ": the file ends inside its header");
+        if (n > n_ - at_) throw std::runtime_error(path_ + ": the file ends inside its header");
     }
 
     const uint8_t * p_;
@@ -50,6 +56,17 @@ private:
 };
 
 bool is_int(uint32_t t) { return t <= kI32 || t == kU64 || t == kI64; }
+
+/** The fewest bytes an array item of type `t` takes in the file, a string's length alone; 0 for a type not read. */
+size_t least_item_bytes(uint32_t t) {
+    switch (t) {
+        case kU8: case kI8: case kBool: return 1;
+        case kU16: case kI16: return 2;
+        case kU32: case kI32: case kF32: return 4;
+        case kU64: case kI64: case kF64: case kString: return 8;
+    }
+    return 0;
+}
 
 int64_t read_int(Reader & r, uint32_t t) {
     switch (t) {
@@ -80,6 +97,9 @@ Value read_value(Reader & r, uint32_t t) {
     if (t != kArray) throw std::runtime_error("unknown value type " + std::to_string(t));
     const uint32_t item = r.get<uint32_t>();
     const uint64_t n = r.get<uint64_t>();
+    if (least_item_bytes(item) == 0) throw std::runtime_error("unsupported array item type " + std::to_string(item));
+    // A count is checked against the bytes left before anything is allocated for it.
+    if (n > r.left() / least_item_bytes(item)) throw std::runtime_error("an array runs past the end of the file");
     if (is_int(item) || item == kBool) {
         std::vector<int64_t> v(n);
         for (auto & x : v) x = item == kBool ? r.get<uint8_t>() : read_int(r, item);
@@ -139,9 +159,9 @@ Gguf::Gguf(const std::string & path) : path_(path) {
     const int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) throw std::runtime_error("cannot open " + path);
     struct stat st;
-    if (fstat(fd, &st) != 0) {
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
         close(fd);
-        throw std::runtime_error("cannot stat " + path);
+        throw std::runtime_error(path + " is not a file with something in it");
     }
     size_ = (size_t) st.st_size;
     map_ = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -151,7 +171,13 @@ Gguf::Gguf(const std::string & path) : path_(path) {
         throw std::runtime_error("cannot map " + path);
     }
     mapped_ = true;
-    parse(static_cast<const uint8_t *>(map_));
+    try {
+        parse();
+    } catch (...) {
+        munmap(map_, size_);
+        map_ = nullptr;
+        throw;
+    }
 }
 
 Gguf::Gguf(void * data, size_t size, const std::string & label, bool owned)
@@ -162,7 +188,7 @@ Gguf::Gguf(void * data, size_t size, const std::string & label, bool owned)
         throw std::runtime_error(label + ": empty buffer");
     }
     try {
-        parse(static_cast<const uint8_t *>(map_));
+        parse();
     } catch (...) {
         if (owned_ && map_) std::free(map_);
         map_ = nullptr;
@@ -170,7 +196,9 @@ Gguf::Gguf(void * data, size_t size, const std::string & label, bool owned)
     }
 }
 
-void Gguf::parse(const uint8_t * base) {
+void Gguf::parse() {
+    const std::string & path = path_;
+    const auto * base = static_cast<const uint8_t *>(map_);
     Reader r(base, size_, path_);
     if (r.get<uint32_t>() != 0x46554747) throw std::runtime_error(path_ + " is not a GGUF file");
     const uint32_t version = r.get<uint32_t>();
@@ -179,7 +207,7 @@ void Gguf::parse(const uint8_t * base) {
     for (uint64_t i = 0; i < n_values; i++) {
         std::string key = r.string();
         const uint32_t t = r.get<uint32_t>();
-        values_.emplace(std::move(key), read_value(r, t));
+        if (!values_.emplace(key, read_value(r, t)).second) throw std::runtime_error(path + " has the key " + key + " twice");
     }
     struct Info {
         std::string name;
@@ -187,26 +215,42 @@ void Gguf::parse(const uint8_t * base) {
         uint32_t type;
         uint64_t offset;
     };
+    // A tensor's entry takes at least its name's length, its dimensions' count, its type and its offset.
+    if (n_tensors > r.left() / 24) throw std::runtime_error(path + ": the file ends inside its header");
     std::vector<Info> infos(n_tensors);
     for (Info & info : infos) {
         info.name = r.string();
-        info.ne.resize(r.get<uint32_t>());
-        for (int64_t & d : info.ne) d = (int64_t) r.get<uint64_t>();
+        const uint32_t dims = r.get<uint32_t>();
+        if (dims == 0 || dims > 4) throw std::runtime_error(info.name + " has " + std::to_string(dims) + " dimensions, not 1 to 4");
+        info.ne.resize(dims);
+        // The elements are bounded by the file's size, so that their count and bytes cannot overflow.
+        uint64_t elements = 1;
+        for (int64_t & d : info.ne) {
+            const uint64_t v = r.get<uint64_t>();
+            if (v == 0 || v > size_ / elements) throw std::runtime_error(info.name + " has more elements than " + path + " holds");
+            elements *= v;
+            d = (int64_t) v;
+        }
         info.type = r.get<uint32_t>();
         info.offset = r.get<uint64_t>();
     }
     const uint64_t alignment = has("general.alignment") ? u64("general.alignment") : 32;
+    // GGUF asks for a multiple of 8, which keeps every F32 and F16 tensor aligned to its values.
+    if (alignment == 0 || alignment % 8 != 0 || alignment > size_) throw std::runtime_error(path + ": general.alignment is " + std::to_string(alignment));
     const size_t data = (r.at() + alignment - 1) / alignment * alignment;
+    if (data > size_) throw std::runtime_error(path + ": the file ends before its tensors");
     for (Info & info : infos) {
         const auto type = static_cast<DType>(info.type);
         if (type == DType::Q8_0 && info.ne[0] % kQ8Block != 0) throw std::runtime_error(info.name + " is Q8_0 but its rows are not whole blocks");
         if (type != DType::F32 && type != DType::F16 && type != DType::Q8_0 && type != DType::BF16) {
             throw std::runtime_error(info.name + ": tensor type " + std::to_string(info.type) + " is not supported");
         }
-        Tensor t{info.name, info.ne, type, base + data + info.offset, 0};
+        if (info.offset % alignment != 0) throw std::runtime_error(info.name + " is not aligned in " + path);
+        Tensor t{info.name, info.ne, type, nullptr, 0};
         t.bytes = tensor_bytes(type, t.elements());
-        if (data + info.offset + t.bytes > size_) throw std::runtime_error(info.name + " runs past the end of " + path_);
-        tensors_.emplace(info.name, std::move(t));
+        if (info.offset > size_ - data || t.bytes > size_ - data - info.offset) throw std::runtime_error(info.name + " runs past the end of " + path);
+        t.data = base + data + info.offset;
+        if (!tensors_.emplace(info.name, std::move(t)).second) throw std::runtime_error(path + " has the tensor " + info.name + " twice");
     }
 }
 
@@ -215,13 +259,42 @@ Gguf::~Gguf() {
     else if (owned_ && map_) std::free(map_);
 }
 
-void Gguf::release() const {
-    // The pages of a private read-only file mapping are dropped and read from the file again on the next access.
 #if defined(__EMSCRIPTEN__)
-    return;  // WASM: the mapping is a copy in the linear memory, which cannot give pages back
-#endif
-    if (mapped_ && map_ && madvise(map_, size_, MADV_DONTNEED) != 0) throw std::runtime_error("cannot release the pages of " + path_);
+// WASM: the model is a copy in the linear memory, which cannot give pages back or read ahead.
+void Gguf::release(const Tensor &) const {}
+void Gguf::prefetch(const void *, size_t) const {}
+void Gguf::read_rows_only(const Tensor &) const {}
+#else
+void Gguf::release(const Tensor & t) const {
+    // The pages of a private read-only file mapping are dropped and read from the file again on the next access. Kept,
+    // they raised the worker's peak resident memory to 4.33 GiB with a model file of 1.92 GB (development machine,
+    // 2026-12-10), against Muse's 5.5 GiB in all. Dropping each tensor once packed avoids holding both a component's
+    // file pages and its packed copy at once; only whole interior pages are dropped so adjacent tensors stay mapped.
+    const uintptr_t page = page_size();
+    const uintptr_t begin = ((uintptr_t) t.data + page - 1) & ~(page - 1);
+    const uintptr_t end = ((uintptr_t) t.data + t.bytes) & ~(page - 1);
+    if (end > begin && madvise((void *) begin, end - begin, MADV_DONTNEED) != 0) {
+        throw std::runtime_error("cannot release the pages of " + t.name);
+    }
 }
+
+void Gguf::prefetch(const void * data, size_t bytes) const {
+    const uintptr_t page = page_size();
+    const uintptr_t begin = (uintptr_t) data & ~(page - 1);
+    const uintptr_t end = ((uintptr_t) data + bytes + page - 1) & ~(page - 1);
+    if (madvise((void *) begin, end - begin, MADV_WILLNEED) != 0) throw std::runtime_error("cannot read ahead in " + path_);
+}
+
+void Gguf::read_rows_only(const Tensor & t) const {
+    // A fault otherwise reads around its page: on Muse's btrfs, whose readahead is 4 MiB, a request's text stage read
+    // 115 MB for the embedding rows of one sentence, 816 bytes each, and took 2.17 s at the disk's 55 MB/s
+    // (2026-12-14).
+    const uintptr_t page = page_size();
+    const uintptr_t begin = (uintptr_t) t.data & ~(page - 1);
+    const uintptr_t end = ((uintptr_t) t.data + t.bytes + page - 1) & ~(page - 1);
+    if (madvise((void *) begin, end - begin, MADV_RANDOM) != 0) throw std::runtime_error("cannot advise the pages of " + t.name);
+}
+#endif
 
 const Tensor & Gguf::tensor(const std::string & name) const {
     const auto it = tensors_.find(name);
@@ -258,6 +331,12 @@ std::vector<int64_t> Gguf::ints(const std::string & key) const {
     const Value & v = value(key);
     if (const auto * a = std::get_if<std::vector<int64_t>>(&v)) return *a;
     throw std::runtime_error(key + " is not an array of integers");
+}
+
+const std::vector<std::string> & Gguf::strings(const std::string & key) const {
+    const Value & v = value(key);
+    if (const auto * a = std::get_if<std::vector<std::string>>(&v)) return *a;
+    throw std::runtime_error(key + " is not an array of strings");
 }
 
 bool Gguf::boolean(const std::string & key) const {
