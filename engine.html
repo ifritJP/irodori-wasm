@@ -45,7 +45,12 @@
         <option value="pdd2" selected>v5-Small-PDD (2 step・高速・Voice Design 対応)</option>
         <option value="mf">v5-Small-MF (4 step・高速)</option>
         <option value="small">v5-Small (40 step)</option>
+        <option value="chibi">chibi-tts (軽量・約 10 MB・2 声)</option>
       </select>
+      <label id="chibi-voice-wrap">chibi の声: <select id="chibi-voice-select">
+        <option value="mio">mio</option>
+        <option value="yamato">yamato</option>
+      </select></label>
       <button id="btn-load" class="primary" disabled>モデルを読み込む</button>
       <button id="btn-unload" disabled>メモリ/VRAM 解放</button>
       <button id="btn-abort" disabled>ダウンロード中断</button>
@@ -98,6 +103,16 @@
     </div>
     <div class="row">
       <label><input type="checkbox" id="webgpu-toggle" checked /> WebGPU (GPU) で音声デコード (TTS codec) を高速化（Chrome 系 GPU 対応環境向け／既定 ON）</label>
+    </div>
+    <div class="row">
+      <label>codec decoder:
+        <select id="codec-decoder-select">
+          <option value="original" selected>original（codec 本来）</option>
+          <option value="w768-48k">w768-48k（蒸留・速い・original と同等の音）</option>
+          <option value="w384-48k">w384-48k（蒸留・最速・自然さ少し低下）</option>
+        </select>
+      </label>
+      <span class="muted">蒸留 decoder は PDD モデルのみ（他のモデルでは original で合成）</span>
     </div>
   </div>
 

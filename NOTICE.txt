@@ -35,9 +35,19 @@ Irodori-TTS v5 WebAssembly (WASM SIMD) Browser Demo — Third-Party Notices
    - dena-ai/Irodori-TTS-v5-Small-PDD-2step (DiT distilled by DeNA from
      Aratako/Irodori-TTS-v5-Small; MIT, Copyright (c) 2026 Aratako)
      (https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)
-     Its GGUF (model id "pdd2") is made by tools/pdd_to_gguf.py from the
-     sakasegawa v5-Small Q8_0 GGUF with the DiT tensors replaced, and is
-     hosted at https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF
+     Its GGUF (model id "pdd2", with the distilled codec decoders
+     w768-48k / w384-48k) is the official conversion by sakasegawa:
+     https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF
+     (an older conversion made by tools/pdd_to_gguf.py remains at
+      https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF)
+
+5. chibi-runtime / chibi-tts / chibi-yomi (Apache License 2.0) — lightweight TTS (model id "chibi")
+   - Runtime: chibi-runtime 0.1.0 by Simulacra, Inc. (https://github.com/simulacra-inc/chibi-runtime,
+     npm package "chibi-runtime"). Its tts / yomi modules are redistributed unmodified in
+     vendor/chibi-runtime/ (see vendor/chibi-runtime/LICENSE).
+   - Models (not redistributed; downloaded by the user's browser from Hugging Face at the
+     revisions pinned in chibi-runtime's catalog):
+     https://huggingface.co/simulacra-inc/chibi-tts , https://huggingface.co/simulacra-inc/chibi-yomi
 
 ----------------------------------------------------------------------
 llama.cpp license text (applies to wasm/lfm_web.*):

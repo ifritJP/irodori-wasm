@@ -14,11 +14,68 @@ if (self.name === "em-pthread") {
 const BASE = typeof BASE_URL !== "undefined" ? BASE_URL : new URL(".", self.location.href).href;
 const CHUNK_BYTES = 16 * 1024 * 1024; // 16 MiB
 
+// 以前の版が OPFS に保存していた、今は使わないモデルファイル。Worker 起動時に自動で削除する。
+// irodori-v5-pdd2-q8.gguf: 自作の PDD-2step GGUF（約 1.66 GB、蒸留 decoder なし）。公式 GGUF（irodori-v5-pdd2-official-q8.gguf）に置き換えた
+const LEGACY_OPFS_KEYS = ["irodori-v5-pdd2-q8.gguf"];
+let legacyCleanup = null;
+
+function cleanupLegacyOpfs() {
+  if (!legacyCleanup) {
+    legacyCleanup = (async () => {
+      if (!navigator.storage || !navigator.storage.getDirectory) return;
+      const root = await navigator.storage.getDirectory();
+      for (const key of LEGACY_OPFS_KEYS) {
+        let size = 0;
+        try {
+          size = (await (await root.getFileHandle(key)).getFile()).size;
+        } catch {
+          continue; // 無ければ何もしない
+        }
+        try {
+          await root.removeEntry(key);
+          log(`古いモデルファイルをブラウザストレージから削除しました: ${key} (${(size / (1024 * 1024 * 1024)).toFixed(2)} GB)`);
+        } catch (e) {
+          log(`[WARN] 古いモデルファイルの削除に失敗: ${key}: ${e && e.message ? e.message : e}`);
+        }
+      }
+    })().catch(() => {});
+  }
+  return legacyCleanup;
+}
+
 let Module = null;
 let modelLoaded = false;
 let activeDownloadAbort = null;
 let webgpuCodec = null; // WebGPU codec インスタンス（利用可能時のみ）
 let useWebGpuCodec = true; // WebGPU codec オプション（既定 ON、OFF で CPU 強制）
+let webgpuCodecDecoder = ""; // webgpuCodec が展開している codec decoder 名
+let codecDecoder = "original"; // codec decoder: original / w768-48k / w384-48k（後の 2 つは PDD モデルのみ）
+
+function codecDecoders() {
+  if (!Module || !modelLoaded || !Module._irodori_codec_decoders_json) return ["original"];
+  try {
+    return JSON.parse(Module.UTF8ToString(Module._irodori_codec_decoders_json()));
+  } catch {
+    return ["original"];
+  }
+}
+
+// codec decoder を切り替える。モデルに無い名前なら original に戻す。戻り値は実際に使う名前。
+function applyCodecDecoder(name) {
+  const want = name || "original";
+  if (!Module || !modelLoaded || !Module._irodori_set_codec_decoder) {
+    codecDecoder = want;
+    return codecDecoder;
+  }
+  const available = codecDecoders();
+  const use = available.includes(want) ? want : "original";
+  if (use !== want) log(`[codec] このモデルには decoder ${want} が無いため original を使います（蒸留 decoder は PDD モデルのみ）`);
+  const rc = Module.ccall("irodori_set_codec_decoder", "number", ["string"], [use]);
+  if (rc !== 0) throw new Error("codec decoder 設定失敗: " + Module.UTF8ToString(Module._irodori_last_error()));
+  if (use !== codecDecoder) log(`[codec] decoder: ${use}`);
+  codecDecoder = use;
+  return codecDecoder;
+}
 
 function post(type, payload = {}) {
   self.postMessage({ type, ...payload });
@@ -349,6 +406,11 @@ async function initWebGpuCodecIfEnabled() {
     log("[WebGPU] オプション OFF のため CPU WASM codec を使用します");
     return false;
   }
+  // decoder が変わったら、その decoder の重みで WebGPU codec を作り直す
+  if (webgpuCodec && webgpuCodecDecoder !== codecDecoder) {
+    try { webgpuCodec.destroy(); } catch {}
+    webgpuCodec = null;
+  }
   if (webgpuCodec) return true;
   if (!Module || !modelLoaded) return false;
   if (typeof globalThis.IrodoriWebGpuCodec === "undefined" || !Module._irodori_codec_meta_json) return false;
@@ -357,6 +419,7 @@ async function initWebGpuCodecIfEnabled() {
     if (metaJson) {
       const meta = JSON.parse(metaJson);
       webgpuCodec = await globalThis.IrodoriWebGpuCodec.create(Module.HEAPU8, meta, log);
+      webgpuCodecDecoder = meta.decoder || "original";
     }
   } catch (ge) {
     log("[WebGPU][WARN] codec 初期化失敗のため CPU WASM codec を使用します: " + (ge && ge.message ? ge.message : ge));
@@ -365,9 +428,10 @@ async function initWebGpuCodecIfEnabled() {
   return !!webgpuCodec;
 }
 
-async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localModelFile, voiceUrl, localVoiceFile, precision, threads, useWebGpu }) {
+async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localModelFile, voiceUrl, localVoiceFile, precision, threads, useWebGpu, codecDecoder: decoder }) {
   const tTotal0 = performance.now();
   if (typeof useWebGpu === "boolean") useWebGpuCodec = useWebGpu;
+  if (typeof decoder === "string" && decoder) codecDecoder = decoder;
   await ensureModule();
 
   if (webgpuCodec) {
@@ -442,6 +506,7 @@ async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localMode
     throw new Error("モデル初期化失敗: " + err);
   }
   modelLoaded = true;
+  applyCodecDecoder(codecDecoder);
 
   // WebGPU オプション ON かつ利用可能な環境（Chrome / Vivaldi 等）では codec 重みを GPU へ展開する
   await initWebGpuCodecIfEnabled();
@@ -468,13 +533,19 @@ async function handleInit({ sourceMode, modelUrl, opfsKey, knownBytes, localMode
     isMeanflow,
     isPdd,
     defaultSteps,
+    codecDecoders: codecDecoders(),
+    codecDecoder,
     wasmMemoryMiB: Math.round(Module.HEAPU8.buffer.byteLength / (1024 * 1024)),
   });
 }
 
-async function handleSynthesize({ text, style, voiceCaption, seed, steps, threads, exportVoice }) {
+async function handleSynthesize({ text, style, voiceCaption, seed, steps, threads, exportVoice, codecDecoder: decoder }) {
   if (!Module || !modelLoaded) {
     throw new Error("モデルが初期化されていません。先にモデルを読み込んでください。");
+  }
+  if (typeof decoder === "string" && decoder && decoder !== codecDecoder) {
+    applyCodecDecoder(decoder);
+    if (useWebGpuCodec) await initWebGpuCodecIfEnabled();
   }
   if (threads > 0 && Module._irodori_set_threads) {
     Module._irodori_set_threads(threads | 0);
@@ -482,7 +553,8 @@ async function handleSynthesize({ text, style, voiceCaption, seed, steps, thread
   const vdInfo = voiceCaption ? `, voice_design="${voiceCaption.slice(0, 24)}"` : "";
   const stepInfo = steps > 0 ? `, steps=${steps}` : "";
   const thrInfo = threads > 0 ? `, threads=${threads}` : "";
-  log(`合成開始: "${text.slice(0, 40)}${text.length > 40 ? "..." : ""}" (seed=${seed}${stepInfo}${thrInfo}${vdInfo})`);
+  const decInfo = codecDecoder !== "original" ? `, codec_decoder=${codecDecoder}` : "";
+  log(`合成開始: "${text.slice(0, 40)}${text.length > 40 ? "..." : ""}" (seed=${seed}${stepInfo}${thrInfo}${vdInfo}${decInfo})`);
   const sr = Module._irodori_sample_rate();
   let pcm = null;
   let stats = null;
@@ -516,6 +588,7 @@ async function handleSynthesize({ text, style, voiceCaption, seed, steps, thread
       stats.took = Number(totalSec.toFixed(3));
       stats.rtfx = totalSec > 0 ? Number((stats.audio / totalSec).toFixed(3)) : 0;
       stats.codecBackend = webgpuCodec.useF16 ? "webgpu-f16" : "webgpu-f32";
+      stats.codec_decoder = codecDecoder;
       log(
         `[WebGPU] synth done: audio=${stats.audio.toFixed(2)}s, took=${totalSec.toFixed(2)}s, rtfx=${stats.rtfx.toFixed(2)} (text=${stats.text}s, sampling=${stats.sampling}s, codec=${codecSec.toFixed(3)}s [${stats.codecBackend}])`
       );
@@ -536,6 +609,7 @@ async function handleSynthesize({ text, style, voiceCaption, seed, steps, thread
       stats.took = Number(totalSec.toFixed(3));
       stats.rtfx = totalSec > 0 ? Number((stats.audio / totalSec).toFixed(3)) : 0;
       stats.codecBackend = "cpu-fallback";
+      stats.codec_decoder = codecDecoder;
     }
   } else {
     const rc = Module.ccall(
@@ -809,6 +883,7 @@ async function handleProbeWebGpu() {
 }
 
 self.onmessage = async (ev) => {
+  await cleanupLegacyOpfs();
   const { type, ...data } = ev.data;
   try {
     if (type === "abort_download") {
@@ -845,6 +920,10 @@ self.onmessage = async (ev) => {
       await handleMakeVoice(data);
     } else if (type === "probe_webgpu") {
       await handleProbeWebGpu();
+    } else if (type === "set_codec_decoder") {
+      const use = applyCodecDecoder(data.codecDecoder);
+      const active = useWebGpuCodec ? await initWebGpuCodecIfEnabled() : false;
+      post("codec_decoder_updated", { codecDecoder: use, codecDecoders: codecDecoders(), webgpuActive: active });
     } else if (type === "set_webgpu") {
       useWebGpuCodec = !!data.useWebGpu;
       const active = await initWebGpuCodecIfEnabled();

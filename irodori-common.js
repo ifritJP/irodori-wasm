@@ -19,17 +19,38 @@
       sizeGb: "1.66",
       knownBytes: 1658369632,
     },
-    // dena-ai/Irodori-TTS-v5-Small-PDD-2step（MIT）の DiT を v5-Small の Q8_0 GGUF へ差し替えたもの
-    // （tools/pdd_to_gguf.py で生成、SHA-256 10d981ec…）。hfUrl を null にすると HF 配信モードでは選べなくなる。
+    // DeNA の PDD 蒸留（dena-ai/Irodori-TTS-v5-Small-PDD-2step、MIT）の公式 GGUF（irodori-cpu 0.2.0 の catalog と
+    // 同じリビジョン）。codec の蒸留 decoder（w768-48k / w384-48k）も同梱する。hfUrl を null にすると HF 配信モードでは選べなくなる。
+    // 以前の自作 GGUF（ifritJP/…-PDD-2step-GGUF、蒸留 decoder なし）とは中身が違うので OPFS のキーも分けている
+    // （旧キーのファイルは worker.js の LEGACY_OPFS_KEYS で自動削除する）。
     pdd2: {
-      opfsKey: "irodori-v5-pdd2-q8.gguf",
+      opfsKey: "irodori-v5-pdd2-official-q8.gguf",
       localPath: "models/irodori-v5-pdd2-q8.gguf",
-      hfUrl: "https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF/resolve/main/Irodori-TTS-1.3B-v5-PDD2-Q8_0.gguf",
+      hfUrl: "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF/resolve/e74afc94f947742e59ffbbcd85f5ce6c851b72a5/Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf",
       label: "v5-Small-PDD (2 step・Voice Design 対応)",
-      sizeGb: "1.66",
-      knownBytes: 1658412896,
+      sizeGb: "1.76",
+      knownBytes: 1759669920,
+    },
+    // chibi-tts（Simulacra、Apache-2.0）。450 万パラメータの軽量 TTS で、読み（chibi-yomi）と合わせても約 10 MB。
+    // chibi-worker.js（module Worker）で動かし、ファイルは chibi-runtime の catalog が固定する HF のリビジョンから取る
+    // （配信モードに関係なく HF から取得）。声は yamato / mio の 2 種のみで、声色参照・Voice Design・感情指定は使えない。
+    // engine.html だけが選べる（デモページ index.html には出さない）
+    chibi: {
+      engine: "chibi",
+      opfsKey: "chibi-tts-int4.gguf",
+      localPath: null,
+      hfUrl: "https://huggingface.co/simulacra-inc/chibi-tts",
+      label: "chibi-tts (軽量・2 声)",
+      sizeGb: "0.01",
+      sizeText: "約 10 MB",
+      knownBytes: 3100096 + 6764960 + 193974,
     },
   };
+
+  // codec の decoder。original は codec 本来のもの。w768-48k / w384-48k は DeNA が蒸留した小さな decoder で、PDD モデルの
+  // GGUF だけが持つ（他のモデルでは original で合成する）。w768-48k は original と同じように聞こえ、w384-48k は少し自然さが
+  // 落ちる代わりに最も速い（irodori-cpu 0.2.0 の docs/options.md）。
+  const CODEC_DECODERS = ["original", "w768-48k", "w384-48k"];
 
   // 要約・ポッドキャスト原稿の生成に使う LLM（llm/ の lfm_web）
   // 選択できる LLM。template はエンジン側で付けるチャットテンプレートの種類（engine-llm.js の CHAT_TEMPLATES）。
@@ -94,6 +115,11 @@
     if (!cur || cur.disabled) selectEl.value = defaultModelId();
   }
 
+  // 取得サイズの表示（chibi は MB 単位）
+  function sizeText(spec) {
+    return spec.sizeText || `約 ${spec.sizeGb} GB`;
+  }
+
   function modelDownloadUrl(spec) {
     return IS_HF_MODE ? spec.hfUrl + "?download=true" : BASE_URL + spec.localPath + "?download=1";
   }
@@ -149,8 +175,14 @@
     return new Worker(URL.createObjectURL(blob));
   }
 
+  // chibi-tts 用の module Worker（vendor/chibi-runtime を import するため Blob 結合はしない）
+  function createChibiWorker() {
+    return new Worker(BASE_URL + "chibi-worker.js", { type: "module" });
+  }
+
   window.IrodoriCommon = {
     MODELS,
+    CODEC_DECODERS,
     LLM_MODEL,
     LLM_MODELS,
     CFG,
@@ -163,5 +195,7 @@
     markUnavailableModels,
     ensureCrossOriginIsolation,
     createWorker,
+    createChibiWorker,
+    sizeText,
   };
 })();
