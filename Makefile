@@ -80,3 +80,17 @@ docker-verify: docker-build ## キャッシュなし再ビルドでバイト一�
 
 clean: ## ビルド成果物を削除
 	rm -rf build-web build-simd dist out out-verify
+
+
+push_gh-pages:
+# 2. gh-pages を別のフォルダ（worktree）に取り出す
+	git worktree add ../irodori-gh-pages gh-pages
+# 3. dist の中身で置き換える（.git は残し、dist にないファイルは消す）
+	rsync -a --delete --exclude .git out/dist/ ../irodori-gh-pages/
+# 4. コミットして push
+	(cd ../irodori-gh-pages;		\
+		git add -A;			\
+		git commit -m "Deploy dist from main ($(git -C ../irodori-wasm-repo rev-parse --short main))";	\
+		git push origin gh-pages)
+# 5. 後片付け
+	git worktree remove ../irodori-gh-pages
