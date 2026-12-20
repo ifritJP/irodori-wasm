@@ -3,10 +3,11 @@
 日本語音声合成モデル **Irodori-TTS v5** (`v5-Small-PDD 2step`（既定） / `v5-Small-MF` / `v5-Small`) を、サーバー側推論なしで **Web ブラウザ単体（WebAssembly SIMD128 + Relaxed SIMD + pthreads + OPFS）** で高速動作させるランタイム＆デモページです。
 
 [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu)（Apache License 2.0）をベースに、WASM SIMD カーネル・4 GiB メモリ上限対策・ブラウザ用フロントエンドを追加した派生版です。
+現在のランタイムは irodori-cpu 0.2.0 以降（`37305ce`）の `src/` に追従しています（音声エンコーダ MP3/AAC/Opus・HTTP サーバー・ネイティブ ISA 用カーネルは含みません）。
 
 ## オンラインデモ
 
-- **GitHub Pages デモ**: https://ifritjp.github.io/ai/irodori-wasm/
+- **GitHub Pages デモ**: https://ifritjp.github.io/irodori-wasm/
   - PC 版 Chrome / Edge / Firefox（空き RAM 16 GB 以上推奨）でそのまま試せます（初回のみモデル重み約 1.65 GB をブラウザへダウンロード）。
 
 ## 主な特徴
@@ -20,6 +21,14 @@
 - **2 通りの重み管理**:
   - **ブラウザストレージ (OPFS)**: 初回ダウンロード後にキャッシュし、2 回目以降は通信なし・1 秒未満でロード。途中中断（`AbortController`）対応。
   - **ローカルファイルシステム**: `.gguf` をダウンロード保存し、OPFS を経由せず直接ファイルからロード。
+- **codec decoder の選択**（irodori-cpu 0.2.0 の `codec_decoder`）:
+  - PDD モデルの GGUF に同梱されている DeNA の蒸留 decoder `w768-48k` / `w384-48k` を選べます（デモの「codec decoder」、エンジンページの設定・`set_config.codecDecoder`）。`w768-48k` は original と同じように聞こえ、`w384-48k` は少し自然さが落ちる代わりに最速です。
+  - Node 実測（PDD-2step Q8_0、int8、8 スレッド、2 文 8.2 秒）: codec は original 0.93 秒 → w768-48k 0.43 秒 → w384-48k 0.24 秒、全体の RTFx は 3.1x → 4.8x → 6.4x。
+  - WebGPU codec でも同じ decoder を使います（CPU f32 との差: SwiftShader で 73〜77 dB）。
+- **軽量 TTS chibi-tts（エンジンページのみ）**:
+  - エンジンページのモデル選択「chibi-tts (軽量・約 10 MB・2 声)」（`set_model` の `"chibi"`、API `version` 9）で、Simulacra の [chibi-tts](https://github.com/simulacra-inc/chibi-tts)（450 万パラメータ）と読み推定の [chibi-yomi](https://github.com/simulacra-inc/chibi-yomi) を使えます。初回取得は約 10 MB、メモリは約 20 MB、1 スレッドで動きます。
+  - ランタイムは npm の [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) 0.1.0 の tts / yomi を `web/vendor/chibi-runtime/` に無改変で置き、`web/chibi-worker.js`（module Worker）から使います。モデルは chibi-runtime の catalog が固定する HF のリビジョンから取り、SHA-256 を照合して OPFS に保存します。
+  - 声は `mio` / `yamato` の 2 種（`set_config.chibiVoice`）。声色参照・Voice Design・感情スタイルは使えません。
 - **Voice Design ＆ 特徴量履歴**:
   - `v5-Small` によるテキストからの声質デザイン（`voice_caption`）に対応。
   - 生成時の潜在特徴量（`latent`）を自動で OPFS 履歴に保存し、`v5-Small-MF`（5 倍速モデル）へ切り替えた後も同じ声で高速生成できます。
@@ -96,5 +105,7 @@ GitHub Pages はカスタム HTTP ヘッダを設定できませんが、`out/di
 - **モデル重み**: MIT License
   - [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) / [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF)
   - [Aratako/Semantic-DACVAE-Japanese-32dim](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim)
-  - [dena-ai/Irodori-TTS-v5-Small-PDD-2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)（v5-Small の DiT を 2 step に蒸留。Voice Design 対応。GGUF は `tools/pdd_to_gguf.py` で v5-Small の Q8_0 の DiT を差し替えて作成し、[ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF](https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF) で配布）
-  - GGUF 変換: [sakasegawa/Irodori-TTS-v5-Small-MF-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) / [sakasegawa/Irodori-TTS-v5-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF)
+  - [dena-ai/Irodori-TTS-v5-Small-PDD-2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)（v5-Small の DiT を 2 step に蒸留。Voice Design 対応。codec の蒸留 decoder `w768-48k` / `w384-48k` を含む）
+  - GGUF 変換: [sakasegawa/Irodori-TTS-v5-Small-MF-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) / [sakasegawa/Irodori-TTS-v5-Small-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF) / [sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF)
+  - chibi-tts / chibi-yomi / chibi-runtime（Simulacra、Apache-2.0）: [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) / [simulacra-inc/chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi)（ランタイムは `web/vendor/chibi-runtime/` に同梱、LICENSE 同梱）
+  - 以前の自作 PDD-2step GGUF（`tools/pdd_to_gguf.py` で作成、[ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF](https://huggingface.co/ifritJP/Irodori-TTS-v5-Small-PDD-2step-GGUF)。蒸留 decoder なし）もローカルファイルとして読み込めます

@@ -342,6 +342,14 @@
           <label for="steps-input">ステップ数 (0 でモデル既定値)</label>
           <input type="number" id="steps-input" min="0" max="100" value="0" />
         </div>
+        <div>
+          <label for="codec-decoder">codec decoder (音声デコーダ)</label>
+          <select id="codec-decoder">
+            <option value="original" selected>original（codec 本来）</option>
+            <option value="w768-48k">w768-48k（蒸留・速い・original と同等の音）</option>
+            <option value="w384-48k">w384-48k（蒸留・最速・自然さ少し低下）</option>
+          </select>
+        </div>
       </div>
 
       <div class="row" style="margin-bottom: 10px;">

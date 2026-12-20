@@ -4,15 +4,22 @@
 //   送信: { channel: "irodori-engine", type: "status" | "result" | "script_sentence" | "script_done" | "llm_line" | "llm_done" | "voice_result" | "voice_made" | "error", clientId?, ... }
 
 (function () {
-  const API_VERSION = 7; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
+  const API_VERSION = 9; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
   //                         4: LLM の選択（status の llmModelId / llmModel）と llm_generate の user（テンプレートはエンジンが付ける）
   //                         5: set_model の modelId に "pdd2"（v5-Small-PDD 2step）を追加
   //                         6: 省メモリモード（lowMemoryMode / standby 状態 / set_config / ?lowmem=1）を追加
   //                         7: WebGPU codec オプション（useWebGpu / set_config.useWebGpu / ?webgpu=1|0）を追加
+  //                         8: codec decoder の選択（codecDecoder / codecDecoders / set_config.codecDecoder / ?decoder=）を追加
+  //                         9: 軽量 TTS chibi-tts（set_model の modelId "chibi"、status の ttsEngine / chibiVoice / chibiVoices、
+  //                            set_config.chibiVoice、?chibivoice=）を追加
   const LOW_MEM_STORE_KEY = "irodori.lowMemoryMode";
   const WEBGPU_STORE_KEY = "irodori.useWebGpu";
+  const DECODER_STORE_KEY = "irodori.codecDecoder";
   const LLM_WEBGPU_STORE_KEY = "irodori.llmUseWebGpu";
+  const CHIBI_VOICE_STORE_KEY = "irodori.chibiVoice";
+  const CHIBI_VOICES = ["mio", "yamato"]; // chibi-tts の声（読み込み後はモデルが返す一覧で置き換える）
   const C = window.IrodoriCommon;
+  const CODEC_DECODERS = C.CODEC_DECODERS || ["original", "w768-48k", "w384-48k"];
   const LLM = window.IrodoriEngineLLM;
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
@@ -26,7 +33,10 @@
   const btnDelete = $("btn-delete");
   const lowMemToggleEl = $("low-mem-toggle");
   const webGpuToggleEl = $("webgpu-toggle");
+  const decoderSelectEl = $("codec-decoder-select");
   const llmWebGpuToggleEl = $("llm-webgpu-toggle");
+  const chibiVoiceSelectEl = $("chibi-voice-select");
+  const chibiVoiceWrapEl = $("chibi-voice-wrap");
   const progressWrap = $("progress-wrap");
   const progressEl = $("progress");
   const progressText = $("progress-text");
@@ -68,6 +78,35 @@
     }
   }
 
+  // codec decoder（既定 original）。URL ?decoder= があればそちらを優先、無ければ localStorage を参照。
+  // w768-48k / w384-48k は PDD モデル（pdd2）だけが持つ蒸留 decoder で、他のモデルでは original で合成する。
+  let codecDecoder = (() => {
+    const q = params.get("decoder");
+    if (q && CODEC_DECODERS.includes(q)) return q;
+    try {
+      const v = localStorage.getItem(DECODER_STORE_KEY);
+      return v && CODEC_DECODERS.includes(v) ? v : "original";
+    } catch {
+      return "original";
+    }
+  })();
+  let codecDecoders = ["original"]; // 読み込んだモデルが持つ decoder
+  if (decoderSelectEl) decoderSelectEl.value = codecDecoder;
+
+  // chibi-tts の声（既定 mio）。URL ?chibivoice= があればそちらを優先、無ければ localStorage を参照
+  const chibiVoices = CHIBI_VOICES.slice();
+  let chibiVoice = (() => {
+    const q = params.get("chibivoice");
+    if (q && CHIBI_VOICES.includes(q)) return q;
+    try {
+      const v = localStorage.getItem(CHIBI_VOICE_STORE_KEY);
+      return CHIBI_VOICES.includes(v) ? v : CHIBI_VOICES[0];
+    } catch {
+      return CHIBI_VOICES[0];
+    }
+  })();
+  if (chibiVoiceSelectEl) chibiVoiceSelectEl.value = chibiVoice;
+
   // LLM WebGPU（実験的・既定 OFF）。URL ?llm_webgpu=1|0 または localStorage を参照
   let llmUseWebGpu = (() => {
     const q = params.get("llm_webgpu");
@@ -98,6 +137,7 @@
   let state = "init";
   let info = "";
   let worker = null;
+  let workerEngine = ""; // 起動中の Worker の種類（"irodori" / "chibi"）
   let workerDirty = false; // 1 度でもモデルをロードした Worker は WASM ヒープ断片化による OOM を防ぐため切替時に作り直す
   let current = null; // 実行中の worker 呼び出し { expect, resolve, reject }
   const queue = []; // 合成待ち { id, jobId, text, style, seed, steps }
@@ -130,6 +170,16 @@
     return C.MODELS[modelSelectEl.value] || C.MODELS[C.defaultModelId()];
   }
 
+  // 選択中のモデルを動かす Worker の種類。chibi-tts は別の Worker（chibi-worker.js）で動く
+  function engineOf(s = spec()) {
+    return s.engine === "chibi" ? "chibi" : "irodori";
+  }
+  const isChibi = () => engineOf() === "chibi";
+
+  function renderChibiVoice() {
+    if (chibiVoiceWrapEl) chibiVoiceWrapEl.style.display = isChibi() ? "" : "none";
+  }
+
   function send(msg, transfer) {
     window.postMessage({ channel: "irodori-engine", ...msg }, location.origin, transfer || []);
   }
@@ -150,6 +200,11 @@
       threads,
       lowMemoryMode,
       useWebGpu,
+      codecDecoder,
+      codecDecoders,
+      ttsEngine: engineOf(),
+      chibiVoice,
+      chibiVoices,
       llmState: LLM.state,
       llmInfo: LLM.info,
       llmModelId: LLM.model.id,
@@ -238,8 +293,8 @@
     setState("loading", `${s.label} / ${threads} スレッド`);
     try {
       // 既に別モデルをロード済みの Worker で 1.66 GB を再確保すると WASM ヒープ断片化で OOM するため、
-      // クリーンな Worker を作り直してからロードする
-      if (workerDirty && worker) {
+      // クリーンな Worker を作り直してからロードする（Irodori と chibi の切替でも Worker を替える）
+      if ((workerDirty || workerEngine !== engineOf(s)) && worker) {
         try {
           worker.terminate();
         } catch {}
@@ -264,6 +319,7 @@
           precision: "int8",
           threads,
           useWebGpu,
+          codecDecoder,
         },
         ["ready", "download_aborted"]
       );
@@ -275,6 +331,8 @@
       }
       // モデル (再) 読込で話者はリセットされるので、設定済みの声を付け直す
       if (voiceBytes || autoVoiceBytes) voiceDirty = true;
+      codecDecoders = Array.isArray(d.codecDecoders) ? d.codecDecoders : ["original"];
+      if (!codecDecoders.includes(codecDecoder)) log(`このモデルには codec decoder ${codecDecoder} が無いため original で合成します（蒸留 decoder は PDD モデルのみ）`);
       setState("ready", `${s.label} / ${d.kernelInfo} / 読込 ${d.totalSeconds.toFixed(1)} 秒`);
     } catch (e) {
       progressWrap.style.display = "none";
@@ -285,7 +343,9 @@
   }
 
   async function startWorker() {
-    worker = await C.createWorker();
+    const kind = engineOf();
+    worker = kind === "chibi" ? C.createChibiWorker() : await C.createWorker();
+    workerEngine = kind;
     workerDirty = false;
     worker.onmessage = onWorkerMessage;
     worker.onerror = (e) => {
@@ -322,7 +382,8 @@
           ttsWanted = true;
           try {
             await LLM.waitIdle();
-            if (LLM.state === "ready") {
+            // chibi-tts は約 20 MB しか使わないので LLM と同時に置いてよい
+            if (LLM.state === "ready" && !isChibi()) {
               log("省メモリ: TTS 実行のため LLM をアンロードします");
               await LLM.unload();
             }
@@ -335,7 +396,7 @@
           }
         } else if (target === "llm") {
           await waitTtsIdle();
-          if (state === "ready" || workerDirty) {
+          if ((state === "ready" || workerDirty) && !isChibi()) {
             log("省メモリ: LLM 実行のため TTS をアンロードします");
             await unloadTts();
           }
@@ -419,6 +480,32 @@
       if (state === "standby") loadModel(false);
       if (LLM.state === "standby") LLM.load(false);
     }
+  }
+
+  async function setCodecDecoder(name) {
+    if (!CODEC_DECODERS.includes(name)) throw new Error(`codecDecoder は ${CODEC_DECODERS.join(" / ")} のいずれかを指定してください`);
+    const changed = codecDecoder !== name;
+    codecDecoder = name;
+    if (decoderSelectEl) decoderSelectEl.value = codecDecoder;
+    try {
+      localStorage.setItem(DECODER_STORE_KEY, codecDecoder);
+    } catch {}
+    if (changed) log(`codec decoder を ${codecDecoder} にしました${codecDecoders.includes(codecDecoder) ? "" : "（このモデルには無いため original で合成）"}`);
+    // 合成ごとに worker へ渡すので、ここでは状態の更新だけ
+    send(statusMsg());
+  }
+
+  async function setChibiVoice(name) {
+    if (!chibiVoices.includes(name)) throw new Error(`chibiVoice は ${chibiVoices.join(" / ")} のいずれかを指定してください`);
+    const changed = chibiVoice !== name;
+    chibiVoice = name;
+    if (chibiVoiceSelectEl) chibiVoiceSelectEl.value = chibiVoice;
+    try {
+      localStorage.setItem(CHIBI_VOICE_STORE_KEY, chibiVoice);
+    } catch {}
+    if (changed) log(`chibi-tts の声を ${chibiVoice} にしました`);
+    // 合成ごとに worker へ渡すので、ここでは状態の更新だけ
+    send(statusMsg());
   }
 
   async function setUseWebGpu(enabled) {
@@ -571,6 +658,8 @@
                 seed: useSeed,
                 steps: q.steps | 0,
                 threads,
+                codecDecoder,
+                chibiVoice,
                 exportVoice: wantCaptionVoice || wantAutoVoice,
               },
               ["result"]
@@ -926,19 +1015,31 @@
     } else if (m.type === "set_config") {
       const hasLowMem = typeof m.lowMemoryMode === "boolean";
       const hasWebGpu = typeof m.useWebGpu === "boolean";
-      if (!hasLowMem && !hasWebGpu) {
-        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "lowMemoryMode または useWebGpu を boolean で指定してください" }, clientId));
+      const hasDecoder = typeof m.codecDecoder === "string";
+      const hasChibiVoice = typeof m.chibiVoice === "string";
+      if (!hasLowMem && !hasWebGpu && !hasDecoder && !hasChibiVoice) {
+        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "lowMemoryMode / useWebGpu（boolean）または codecDecoder / chibiVoice（文字列）を指定してください" }, clientId));
+        return;
+      }
+      if (hasChibiVoice && !chibiVoices.includes(m.chibiVoice)) {
+        send(withClient({ type: "error", id: m.id, code: "bad_request", message: `chibiVoice は ${chibiVoices.join(" / ")} のいずれかを指定してください` }, clientId));
+        return;
+      }
+      if (hasDecoder && !CODEC_DECODERS.includes(m.codecDecoder)) {
+        send(withClient({ type: "error", id: m.id, code: "bad_request", message: `codecDecoder は ${CODEC_DECODERS.join(" / ")} のいずれかを指定してください` }, clientId));
         return;
       }
       Promise.resolve()
         .then(() => (hasLowMem ? setLowMemoryMode(m.lowMemoryMode) : null))
         .then(() => (hasWebGpu ? setUseWebGpu(m.useWebGpu) : null))
-        .then(() => send(withClient({ type: "config_result", id: m.id, ok: true, lowMemoryMode, useWebGpu }, clientId)))
+        .then(() => (hasDecoder ? setCodecDecoder(m.codecDecoder) : null))
+        .then(() => (hasChibiVoice ? setChibiVoice(m.chibiVoice) : null))
+        .then(() => send(withClient({ type: "config_result", id: m.id, ok: true, lowMemoryMode, useWebGpu, codecDecoder, chibiVoice }, clientId)))
         .catch((e) => send(withClient({ type: "error", id: m.id, code: "error", message: e.message }, clientId)));
     } else if (m.type === "set_model") {
       const modelId = typeof m.modelId === "string" && Object.hasOwn(C.MODELS, m.modelId) ? m.modelId : "";
       if (!modelId) {
-        send(withClient({ type: "error", id: m.id, code: "bad_request", message: "modelId は mf / small / pdd2 のいずれかを指定してください" }, clientId));
+        send(withClient({ type: "error", id: m.id, code: "bad_request", message: `modelId は ${Object.keys(C.MODELS).join(" / ")} のいずれかを指定してください` }, clientId));
         return;
       }
       if (!C.modelAvailable(C.MODELS[modelId])) {
@@ -970,9 +1071,9 @@
   btnLoad.addEventListener("click", async () => {
     const s = spec();
     if (state !== "standby") {
-      if (!window.confirm(`モデル ${s.label} を読み込みます。\n未取得の場合は約 ${s.sizeGb} GB をダウンロードしてブラウザ内 (OPFS) に保存します。続行しますか？`)) return;
+      if (!window.confirm(`モデル ${s.label} を読み込みます。\n未取得の場合は${C.sizeText ? C.sizeText(s) : `約 ${s.sizeGb} GB`}をダウンロードしてブラウザ内 (OPFS) に保存します。続行しますか？`)) return;
     }
-    if (lowMemoryMode && LLM.state === "ready") {
+    if (lowMemoryMode && LLM.state === "ready" && !isChibi()) {
       await LLM.waitIdle();
       await LLM.unload();
     }
@@ -981,6 +1082,11 @@
   if (lowMemToggleEl) {
     lowMemToggleEl.addEventListener("change", () => {
       setLowMemoryMode(lowMemToggleEl.checked).catch((e) => log("[ERROR] 省メモリ設定切替失敗: " + e.message));
+    });
+  }
+  if (decoderSelectEl) {
+    decoderSelectEl.addEventListener("change", () => {
+      setCodecDecoder(decoderSelectEl.value).catch((e) => log("[ERROR] codec decoder 切替失敗: " + e.message));
     });
   }
   if (webGpuToggleEl) {
@@ -1028,7 +1134,7 @@
   if (btnDelete) {
     btnDelete.addEventListener("click", () => {
       const s = spec();
-      if (!window.confirm(`TTS モデル（${s.label}）をブラウザ内 (OPFS) から削除しますか？\n次回利用時は再ダウンロード（約 ${s.sizeGb} GB）が必要です。`)) return;
+      if (!window.confirm(`TTS モデル（${s.label}）をブラウザ内 (OPFS) から削除しますか？\n次回利用時は再ダウンロード（${C.sizeText ? C.sizeText(s) : `約 ${s.sizeGb} GB`}）が必要です。`)) return;
       deleteModel();
     });
   }
@@ -1036,13 +1142,26 @@
     if (state === "loading" || !worker) return;
     const wasStandby = state === "standby";
     modelSelectEl.value = modelId;
+    renderChibiVoice();
     autoVoiceBytes = null;
+    // Irodori と chibi は別の Worker で動くので、種類が替わるなら先に Worker を作り直す（OPFS の確認も新しい Worker で行う）
+    if (workerEngine !== engineOf()) {
+      try {
+        worker.terminate();
+      } catch {}
+      if (current) {
+        const c = current;
+        current = null;
+        c.reject(new Error("モデル切替のため Worker を再起動しました"));
+      }
+      await startWorker();
+    }
     if (await checkCached()) {
       if (lowMemoryMode && wasStandby) {
         setState("standby", `${spec().label} / 省メモリ待機中`);
         return;
       }
-      if (lowMemoryMode && (LLM.state === "ready" || LLM.state === "busy" || LLM.state === "loading")) {
+      if (lowMemoryMode && !isChibi() && (LLM.state === "ready" || LLM.state === "busy" || LLM.state === "loading")) {
         await LLM.waitIdle();
         if (LLM.state === "ready") await LLM.unload();
       }
@@ -1056,6 +1175,11 @@
       }
       setState("no_model");
     }
+  }
+  if (chibiVoiceSelectEl) {
+    chibiVoiceSelectEl.addEventListener("change", () => {
+      setChibiVoice(chibiVoiceSelectEl.value).catch((e) => log("[ERROR] chibi の声の切替失敗: " + e.message));
+    });
   }
   modelSelectEl.addEventListener("change", () => {
     switchModel(modelSelectEl.value).catch((e) => log("[ERROR] モデル切替失敗: " + e.message));
@@ -1079,6 +1203,7 @@
     C.markUnavailableModels(modelSelectEl);
     const qModel = params.get("model");
     if (qModel && Object.hasOwn(C.MODELS, qModel) && C.modelAvailable(C.MODELS[qModel])) modelSelectEl.value = qModel;
+    renderChibiVoice();
     try {
       await startWorker();
     } catch (e) {

@@ -140,7 +140,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--model-mf", default=None, help="Optional local MF GGUF path (for web/ local mode)")
     parser.add_argument("--model-small", default=None, help="Optional local Small GGUF path (for web/ local mode)")
-    parser.add_argument("--model-pdd2", default=None, help="Optional local PDD-2step GGUF path (tools/pdd_to_gguf.py output, local mode)")
+    parser.add_argument("--model-pdd2", default=None, help="Optional local PDD-2step GGUF path (sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF, local mode)")
     parser.add_argument("--model-llm", default=None, help="Optional local LFM3-1.7B-QAD-Q4_0 GGUF path (summary LLM, local mode)")
     parser.add_argument("--model-llm-qwen", default=None, help="Optional local Qwen3.5-2B-Q4_0 GGUF path (summary LLM, local mode)")
     parser.add_argument("--cert", default=None, help="TLS cert PEM path (enables HTTPS)")

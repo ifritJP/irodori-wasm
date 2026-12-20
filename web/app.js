@@ -42,6 +42,36 @@ const btnDownload = $("btn-download");
 const useWebGpuEl = $("use-webgpu");
 const useWebGpuLabel = $("use-webgpu-label");
 const WEBGPU_STORE_KEY = "irodori.useWebGpu";
+const codecDecoderEl = $("codec-decoder");
+const DECODER_STORE_KEY = "irodori.codecDecoder";
+const DECODER_LABELS = {};
+let loadedCodecDecoders = ["original"];
+if (codecDecoderEl) {
+  for (const opt of codecDecoderEl.options) DECODER_LABELS[opt.value] = opt.textContent;
+  let saved = null;
+  try { saved = localStorage.getItem(DECODER_STORE_KEY); } catch {}
+  if (saved && DECODER_LABELS[saved]) codecDecoderEl.value = saved;
+  codecDecoderEl.addEventListener("change", () => {
+    try { localStorage.setItem(DECODER_STORE_KEY, codecDecoderEl.value); } catch {}
+    if (codecDecoderEl.value !== "original" && isReady && !loadedCodecDecoders.includes(codecDecoderEl.value)) {
+      appendLog(`codec decoder ${codecDecoderEl.value} はこのモデルに無いため original で合成します（蒸留 decoder は PDD モデルのみ）`);
+    }
+  });
+}
+
+// 読み込んだモデルが持たない decoder に「非対応」と付ける（選べるが original で合成される）
+function markCodecDecoders(available) {
+  loadedCodecDecoders = Array.isArray(available) && available.length ? available : ["original"];
+  if (!codecDecoderEl) return;
+  for (const opt of codecDecoderEl.options) {
+    const ok = loadedCodecDecoders.includes(opt.value);
+    opt.textContent = DECODER_LABELS[opt.value] + (ok ? "" : "（このモデルは非対応→original）");
+  }
+}
+
+function currentCodecDecoder() {
+  return codecDecoderEl ? codecDecoderEl.value : "original";
+}
 const metricsWrap = $("metrics-wrap");
 const audioPlayer = $("audio-player");
 const synthStatus = $("synth-status");
@@ -312,7 +342,8 @@ async function initWorker() {
         voiceCaptionInput.placeholder = "v5-Small / v5-Small-PDD ロード時に利用可能";
       }
 
-      const shortName = d.isMeanflow ? "v5-Small-MF" : d.isPdd ? "v5-Small-PDD" : "v5-Small";
+      markCodecDecoders(d.codecDecoders);
+      const shortName = d.isMeanflow ? "v5-Small-MF" : d.isPdd ? `v5-Small-PDD${d.defaultSteps}` : "v5-Small";
       const modeName = `${shortName} (既定 ${d.defaultSteps} step${d.hasCaption ? "・Voice Design 対応" : ""})`;
       if (modelSummaryBadge) {
         modelSummaryBadge.className = "summary-badge ok";
@@ -324,6 +355,7 @@ async function initWorker() {
         `・読込元: ${d.source}\n` +
         `・I/O 時間: ${d.ioSeconds.toFixed(2)} 秒 / モデル初期化: ${d.initSeconds.toFixed(2)} 秒 (合計 ${d.totalSeconds.toFixed(2)} 秒)\n` +
         `・カーネル: ${d.kernelInfo}\n` +
+        `・codec decoder: ${(d.codecDecoders || ["original"]).join(" / ")}（使用中: ${d.codecDecoder || "original"}）\n` +
         `・WASM 固定リニアメモリ: ${d.wasmMemoryMiB} MiB`;
       appendLog(`モデル準備完了 [${modeName}] (合計 ${d.totalSeconds.toFixed(2)} 秒)`);
       renderVdHistory();
@@ -383,11 +415,12 @@ async function initWorker() {
       $("m-text").textContent = `${stats.text.toFixed(2)} 秒`;
       $("m-sampling").textContent = `${stats.sampling.toFixed(2)} 秒`;
       $("m-codec").textContent = `${stats.codec.toFixed(2)} 秒`;
+      const decLabel = stats.codec_decoder && stats.codec_decoder !== "original" ? `, decoder ${stats.codec_decoder}` : "";
 
       synthStatus.style.display = "block";
       synthStatus.className = "status-box ok";
-      synthStatus.textContent = `生成完了: ${stats.audio.toFixed(2)} 秒の音声を ${stats.took.toFixed(2)} 秒で合成 (RTFx ${stats.rtfx.toFixed(2)}x, ${sampleRate} Hz)`;
-      appendLog(`生成完了: RTFx=${stats.rtfx.toFixed(2)}x, audio=${stats.audio.toFixed(2)}s, took=${stats.took.toFixed(2)}s`);
+      synthStatus.textContent = `生成完了: ${stats.audio.toFixed(2)} 秒の音声を ${stats.took.toFixed(2)} 秒で合成 (RTFx ${stats.rtfx.toFixed(2)}x, ${sampleRate} Hz${decLabel})`;
+      appendLog(`生成完了: RTFx=${stats.rtfx.toFixed(2)}x, audio=${stats.audio.toFixed(2)}s, took=${stats.took.toFixed(2)}s, codec=${stats.codec.toFixed(2)}s [${stats.codecBackend || "cpu"}${decLabel}]`);
     } else if (d.type === "error") {
       setBusy(false);
       progressWrap.style.display = "none";
@@ -467,6 +500,7 @@ function startOpfsLoad(skipConfirm = false) {
       precision: precisionEl.value,
       threads,
       useWebGpu: useWebGpuEl ? !!useWebGpuEl.checked : true,
+      codecDecoder: currentCodecDecoder(),
     });
   } catch (e) {
     modelStatus.className = "status-box err";
@@ -529,6 +563,7 @@ btnLoadLocal.addEventListener("click", () => {
       precision: precisionEl.value,
       threads,
       useWebGpu: useWebGpuEl ? !!useWebGpuEl.checked : true,
+      codecDecoder: currentCodecDecoder(),
     });
   } catch (e) {
     modelStatus.className = "status-box err";
@@ -576,6 +611,7 @@ btnSynth.addEventListener("click", () => {
     seed: parseInt(seedInput.value, 10) || 0,
     steps: parseInt(stepsInput.value, 10) || 0,
     threads,
+    codecDecoder: currentCodecDecoder(),
   });
 });
 
