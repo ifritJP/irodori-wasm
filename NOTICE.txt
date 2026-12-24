@@ -49,6 +49,16 @@ Irodori-TTS v5 WebAssembly (WASM SIMD) Browser Demo — Third-Party Notices
      revisions pinned in chibi-runtime's catalog):
      https://huggingface.co/simulacra-inc/chibi-tts , https://huggingface.co/simulacra-inc/chibi-yomi
 
+6. Natural-language page search (embed-worker.js)
+   - ONNX Runtime Web 1.31.1 (MIT License, Copyright (c) Microsoft Corporation;
+     https://github.com/microsoft/onnxruntime). The CPU (wasm) build is redistributed
+     unmodified in vendor/onnxruntime-web/ (see vendor/onnxruntime-web/LICENSE).
+   - @huggingface/tokenizers 0.2.0 (Apache License 2.0). Redistributed unmodified in
+     vendor/hf-tokenizers/ (see vendor/hf-tokenizers/LICENSE).
+   - Model (not redistributed; downloaded by the user's browser from Hugging Face at pinned
+     revisions): cl-nagoya/ruri-v3-30m (Apache License 2.0) and its ONNX conversion
+     onnx-community/ruri-v3-30m-ONNX (Apache License 2.0).
+
 ----------------------------------------------------------------------
 llama.cpp license text (applies to wasm/lfm_web.*):
 

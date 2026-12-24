@@ -54,20 +54,9 @@
 
   // 要約・ポッドキャスト原稿の生成に使う LLM（llm/ の lfm_web）
   // 選択できる LLM。template はエンジン側で付けるチャットテンプレートの種類（engine-llm.js の CHAT_TEMPLATES）。
-  // 先頭が既定。id は engine.html の選択の保存と status の llmModelId に使う
+  // 先頭が既定（未選択の人は Qwen3.5-2B。Apache-2.0 で商用制限が無く、セバスちゃん拡張の既定に合わせる）。
+  // id は engine.html の選択の保存と status の llmModelId に使う
   const LLM_MODELS = [
-    {
-      id: "lfm3-1.7b",
-      opfsKey: "lfm3-1.7b-qad-q4_0.gguf",
-      localPath: "models/LFM3-1.7B-QAD-Q4_0.gguf",
-      hfUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
-      label: "LFM3-1.7B QAD-Q4_0",
-      sizeGb: "1.05",
-      knownBytes: 1049615680,
-      template: "lfm",
-      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の企業は商用利用不可）",
-      licenseUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LICENSE",
-    },
     {
       // 公式（Qwen）の GGUF 配布が無いため、unsloth の変換版（同じ Apache-2.0）を使う
       id: "qwen3.5-2b",
@@ -80,6 +69,18 @@
       template: "qwen35",
       license: "Apache-2.0（商用利用の制限なし）",
       licenseUrl: "https://huggingface.co/Qwen/Qwen3.5-2B",
+    },
+    {
+      id: "lfm3-1.7b",
+      opfsKey: "lfm3-1.7b-qad-q4_0.gguf",
+      localPath: "models/LFM3-1.7B-QAD-Q4_0.gguf",
+      hfUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
+      label: "LFM3-1.7B QAD-Q4_0",
+      sizeGb: "1.05",
+      knownBytes: 1049615680,
+      template: "lfm",
+      license: "LFM Open License v1.0（年間売上 1,000 万米ドル以上の企業は商用利用不可）",
+      licenseUrl: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/main/LICENSE",
     },
   ];
   const LLM_MODEL = LLM_MODELS[0];
@@ -180,6 +181,11 @@
     return new Worker(BASE_URL + "chibi-worker.js", { type: "module" });
   }
 
+  // ページ内の自然言語検索（embed）用の module Worker
+  function createEmbedWorker() {
+    return new Worker(BASE_URL + "embed-worker.js", { type: "module" });
+  }
+
   window.IrodoriCommon = {
     MODELS,
     CODEC_DECODERS,
@@ -196,6 +202,7 @@
     ensureCrossOriginIsolation,
     createWorker,
     createChibiWorker,
+    createEmbedWorker,
     sizeText,
   };
 })();

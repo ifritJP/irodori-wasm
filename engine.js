@@ -4,7 +4,7 @@
 //   送信: { channel: "irodori-engine", type: "status" | "result" | "script_sentence" | "script_done" | "llm_line" | "llm_done" | "voice_result" | "voice_made" | "error", clientId?, ... }
 
 (function () {
-  const API_VERSION = 9; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
+  const API_VERSION = 10; // 3: 汎用 llm_generate（優先度付きキュー）と clientId（複数拡張混線防止）を追加
   //                         4: LLM の選択（status の llmModelId / llmModel）と llm_generate の user（テンプレートはエンジンが付ける）
   //                         5: set_model の modelId に "pdd2"（v5-Small-PDD 2step）を追加
   //                         6: 省メモリモード（lowMemoryMode / standby 状態 / set_config / ?lowmem=1）を追加
@@ -12,6 +12,7 @@
   //                         8: codec decoder の選択（codecDecoder / codecDecoders / set_config.codecDecoder / ?decoder=）を追加
   //                         9: 軽量 TTS chibi-tts（set_model の modelId "chibi"、status の ttsEngine / chibiVoice / chibiVoices、
   //                            set_config.chibiVoice、?chibivoice=）を追加
+  //                         10: ページ内の自然言語検索用に、文章をベクトルにする embed（embed_progress / embed_result）を追加
   const LOW_MEM_STORE_KEY = "irodori.lowMemoryMode";
   const WEBGPU_STORE_KEY = "irodori.useWebGpu";
   const DECODER_STORE_KEY = "irodori.codecDecoder";
@@ -1057,6 +1058,8 @@
       switchModel(modelId)
         .then(() => send(withClient({ type: "model_result", id: m.id, ok: true, modelId, state }, clientId)))
         .catch((e) => send(withClient({ type: "error", id: m.id, code: "error", message: e.message }, clientId)));
+    } else if (m.type === "embed") {
+      requestEmbed(m, clientId);
     } else if (m.type === "cancel") {
       LLM.cancel(m.jobId, clientId);
       // 指定 jobId（省略時は全件。clientId 指定時はそのクライアント分のみ）の待ち行列を破棄する。実行中の合成 1 文は止められない。
@@ -1233,6 +1236,91 @@
       setState("no_model");
     }
     if (worker) worker.postMessage({ type: "probe_webgpu" });
+  }
+
+  // ---- 文章のベクトル化（embed。拡張のページ内検索が使う） ----
+  // TTS / LLM とは別の Worker で、最初の要求のときに起動する（モデル約 44 MB も未取得ならそのとき取得する）。
+  // しばらく使わなければ Worker を終了してメモリを空ける
+  const EMBED_IDLE_MS = 5 * 60 * 1000;
+  const EMBED_MAX_TEXTS = 4000;
+  const EMBED_MAX_CHARS = 2000; // 1 件の最大文字数（Worker 側でも 512 トークンで切る）
+  const embedStateEl = $("embed-state");
+  const embedJobs = new Map(); // 内部 id -> { id, clientId }
+  let embedWorker = null;
+  let embedSeq = 0;
+  let embedTimer = null;
+
+  function setEmbedState(text) {
+    if (embedStateEl) embedStateEl.textContent = text;
+  }
+
+  function stopEmbedWorker() {
+    clearTimeout(embedTimer);
+    if (embedWorker) embedWorker.terminate();
+    embedWorker = null;
+  }
+
+  function failEmbedJobs(message) {
+    for (const j of embedJobs.values()) send(withClient({ type: "error", id: j.id, code: "embed_failed", message }, j.clientId));
+    embedJobs.clear();
+  }
+
+  function startEmbedWorker() {
+    embedWorker = C.createEmbedWorker();
+    embedWorker.onmessage = (ev) => {
+      const d = ev.data;
+      if (d.type === "log") {
+        log(d.message);
+        return;
+      }
+      const j = embedJobs.get(d.id);
+      if (!j) return;
+      if (d.type === "progress") {
+        if (d.phase === "download") setEmbedState(`モデル取得中 ${(d.done / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MiB`);
+        send(withClient({ type: "embed_progress", id: j.id, phase: d.phase, done: d.done, total: d.total }, j.clientId));
+        return;
+      }
+      embedJobs.delete(d.id);
+      if (d.type === "embedded") {
+        setEmbedState("準備完了");
+        send(withClient({ type: "embed_result", id: j.id, vectors: d.vectors, dim: d.dim }, j.clientId), [d.vectors.buffer]);
+      } else {
+        setEmbedState("エラー: " + d.message);
+        log("[ERROR] embed: " + d.message);
+        send(withClient({ type: "error", id: j.id, code: "embed_failed", message: d.message }, j.clientId));
+      }
+      if (!embedJobs.size) {
+        clearTimeout(embedTimer);
+        embedTimer = setTimeout(() => {
+          stopEmbedWorker();
+          setEmbedState("待機中（次の検索で読み込みます）");
+        }, EMBED_IDLE_MS);
+      }
+    };
+    embedWorker.onerror = (e) => {
+      const message = "検索用 Worker のエラー: " + (e.message || "起動できませんでした");
+      log("[ERROR] " + message);
+      setEmbedState(message);
+      stopEmbedWorker();
+      failEmbedJobs(message);
+    };
+  }
+
+  function requestEmbed(m, clientId) {
+    const texts = Array.isArray(m.texts) ? m.texts : [];
+    if (!texts.length || texts.length > EMBED_MAX_TEXTS || !texts.every((t) => typeof t === "string" && t.trim()) || !["query", "document"].includes(m.kind)) {
+      send(withClient({ type: "error", id: m.id, code: "bad_request", message: `texts（空でない文字列 1〜${EMBED_MAX_TEXTS} 件）と kind（"query" / "document"）を指定してください` }, clientId));
+      return;
+    }
+    if (window.crossOriginIsolated !== true) {
+      send(withClient({ type: "error", id: m.id, code: "no_coi", message: "エンジンページが crossOriginIsolated ではありません" }, clientId));
+      return;
+    }
+    clearTimeout(embedTimer);
+    if (!embedWorker) startEmbedWorker();
+    const wid = ++embedSeq;
+    embedJobs.set(wid, { id: m.id, clientId });
+    embedWorker.postMessage({ type: "embed", id: wid, kind: m.kind, texts: texts.map((t) => t.slice(0, EMBED_MAX_CHARS)) });
   }
 
   setState("init");
